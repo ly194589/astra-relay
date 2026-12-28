@@ -1,40 +1,50 @@
-// astra-relay — 极简单文件 OpenAI 兼容中转
+// astra-relay — 极简 OpenAI 兼容多源中转 + 管理后台（单文件 Node 服务，无第三方依赖）
 //
-//   GET  /               状态页
-//   GET  /health         健康检查
-//   GET  /v1/models      模型列表（需鉴权）
-//   POST /v1/chat/completions   透传到上游同名接口
-//   POST /v1/responses          透传到上游同名接口
-//   POST /v1/embeddings / /v1/completions  透传
+// 公开接口（需客户端密钥）：
+//   GET  /health
+//   GET  /v1/models
+//   POST /v1/chat/completions  /v1/responses  /v1/embeddings  /v1/completions
+//     —— 按「模型 → 源列表」顺序请求；某个源失败（网络错误 / 超时 / 非 2xx / 上游返回 error）时
+//        自动切到下一个源；失败的源进入冷却期，冷却期内优先用其它源；全部源都在冷却时仍按顺序兜底尝试。
+//
+// 管理后台（浏览器打开 /admin）：
+//   POST /admin/api/login           { password }
+//   GET  /admin/api/state
+//   POST /admin/api/model/add       { id }
+//   POST /admin/api/model/update    { id, enabled }
+//   POST /admin/api/model/delete    { id }
+//   POST /admin/api/source/add      { modelId, name, baseUrl, apiKey, model }
+//   POST /admin/api/source/update   { modelId, sourceId, name?, baseUrl?, apiKey?, model?, enabled? }
+//   POST /admin/api/source/delete   { modelId, sourceId }
+//   POST /admin/api/source/move     { modelId, sourceId, dir: 'up'|'down' }
+//   POST /admin/api/source/test     { modelId, sourceId }
 //
 // 环境变量：
-//   UPSTREAM_BASE_URL   上游 OpenAI 兼容地址，如 https://arcabox.org/v1
-//   UPSTREAM_API_KEY    上游密钥
-//   API_KEYS            本中转允许的客户端密钥（逗号分隔）
-//   MODELS              允许的模型（逗号分隔，留空 = 全部放行）
-//   PORT                监听端口，默认 8080
+//   PORT              监听端口，默认 8080
+//   API_KEYS          允许访问 /v1 的客户端密钥（逗号分隔）
+//   ADMIN_PASSWORD    管理后台密码
+//   DATA_DIR          数据目录（默认 /data，可用则用，否则 ./data），配置存 <DATA_DIR>/config.json
+//   UPSTREAM_BASE_URL / UPSTREAM_API_KEY / MODELS   仅首次启动（还没有 config.json 时）用来生成初始模型和默认源
+//   FAILOVER_COOLDOWN_SEC（默认 60） / FAILOVER_MAX_COOLDOWN_SEC（默认 600）
+//   UPSTREAM_TIMEOUT_MS（默认 300000） / STREAM_TIMEOUT_MS（默认 120000，等响应头的超时）
 
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
-const UPSTREAM_BASE = (process.env.UPSTREAM_BASE_URL || '').replace(/\/+$/, '');
-const UPSTREAM_KEY = process.env.UPSTREAM_API_KEY || '';
-const API_KEYS = (process.env.API_KEYS || '').split(',').map((s) => s.trim()).filter(Boolean);
-const MODELS = (process.env.MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
+const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
+const envApiKeys = splitList(process.env.API_KEYS);
+
+const NONSTREAM_TIMEOUT_MS = Number(process.env.UPSTREAM_TIMEOUT_MS || 300000);
+const STREAM_TIMEOUT_MS = Number(process.env.STREAM_TIMEOUT_MS || 120000);
+const COOLDOWN_BASE_MS = Math.max(1000, Number(process.env.FAILOVER_COOLDOWN_SEC || 60) * 1000);
+const COOLDOWN_MAX_MS = Math.max(COOLDOWN_BASE_MS, Number(process.env.FAILOVER_MAX_COOLDOWN_SEC || 600) * 1000);
+
 const PROXY_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings', '/v1/completions']);
-
-// UPSTREAM_BASE_URL 既可以写 https://host 也可以写 https://host/v1，这里统一拼出上游完整地址
-function upstreamUrl(pathname, search) {
-  if (UPSTREAM_BASE.endsWith('/v1') && pathname.startsWith('/v1/')) {
-    return UPSTREAM_BASE + pathname.slice(3) + search;
-  }
-  return UPSTREAM_BASE + pathname + search;
-}
-
-if (!UPSTREAM_BASE || !UPSTREAM_KEY || API_KEYS.length === 0) {
-  console.error('[astra-relay] 缺少必要环境变量：UPSTREAM_BASE_URL / UPSTREAM_API_KEY / API_KEYS');
-  process.exit(1);
-}
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -42,12 +52,131 @@ const CORS = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
 };
 
-function sendJson(res, status, obj) {
+function splitList(v) {
+  return String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function resolveDataDir() {
+  const candidates = [];
+  if (process.env.DATA_DIR) candidates.push(process.env.DATA_DIR);
+  candidates.push('/data', path.join(HERE, 'data'));
+  for (const d of candidates) {
+    try {
+      fs.mkdirSync(d, { recursive: true });
+      fs.accessSync(d, fs.constants.W_OK);
+      return d;
+    } catch {}
+  }
+  return candidates[candidates.length - 1];
+}
+
+const DATA_DIR = resolveDataDir();
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+
+const newId = () => crypto.randomBytes(6).toString('hex');
+
+function hostLabel(baseUrl) {
+  try { return new URL(baseUrl).host || '默认源'; } catch { return '默认源'; }
+}
+
+function maskKey(k) {
+  const s = String(k || '');
+  if (!s) return '';
+  if (s.length <= 8) return s.slice(0, 2) + '••••';
+  return s.slice(0, 6) + '…' + s.slice(-4);
+}
+
+// ---------------------------------------------------------------- 配置
+
+function seedConfig() {
+  const base = (process.env.UPSTREAM_BASE_URL || '').trim().replace(/\/+$/, '');
+  const key = (process.env.UPSTREAM_API_KEY || '').trim();
+  const names = splitList(process.env.MODELS);
+  const list = names.length ? names : (base ? ['gpt-6.3-astra'] : []);
+  return {
+    version: 2,
+    adminPassword: ENV_ADMIN_PASSWORD || ('astra-' + crypto.randomBytes(9).toString('hex')),
+    clientKeys: [],
+    models: list.map((id) => ({
+      id,
+      enabled: true,
+      sources: base ? [{ id: newId(), name: hostLabel(base), baseUrl: base, apiKey: key, model: '', enabled: true }] : [],
+    })),
+  };
+}
+
+function loadConfig() {
+  try {
+    const j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    if (j && Array.isArray(j.models)) {
+      j.clientKeys = Array.isArray(j.clientKeys) ? j.clientKeys : [];
+      for (const m of j.models) {
+        m.id = String(m.id || '');
+        m.enabled = m.enabled !== false;
+        m.sources = Array.isArray(m.sources) ? m.sources : [];
+        for (const s of m.sources) {
+          s.id = s.id || newId();
+          s.enabled = s.enabled !== false;
+          s.model = s.model || '';
+          s.name = s.name || hostLabel(s.baseUrl);
+        }
+      }
+      return j;
+    }
+  } catch {}
+  const c = seedConfig();
+  try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2)); } catch (e) { console.error('[astra-relay] 写配置失败:', e.message); }
+  return c;
+}
+
+let config = loadConfig();
+
+function saveConfig() {
+  const tmp = CONFIG_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
+  fs.renameSync(tmp, CONFIG_FILE);
+}
+
+function getAdminPassword() {
+  return ENV_ADMIN_PASSWORD || config.adminPassword || '';
+}
+
+// ---------------------------------------------------------------- 源的健康状态（内存）
+
+const srcState = new Map(); // sourceId -> { failures, cooldownUntil, lastError, lastFailAt, lastOkAt }
+
+function stGet(id) {
+  return srcState.get(id) || { failures: 0, cooldownUntil: 0, lastError: '', lastFailAt: 0, lastOkAt: 0 };
+}
+
+function markFailure(id, msg) {
+  const st = stGet(id);
+  st.failures = (st.failures || 0) + 1;
+  const cd = Math.min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * 2 ** (st.failures - 1));
+  st.cooldownUntil = Date.now() + cd;
+  st.lastError = String(msg || '').slice(0, 500);
+  st.lastFailAt = Date.now();
+  srcState.set(id, st);
+}
+
+function markSuccess(id) {
+  const st = stGet(id);
+  st.failures = 0;
+  st.cooldownUntil = 0;
+  st.lastError = '';
+  st.lastOkAt = Date.now();
+  srcState.set(id, st);
+}
+
+// ---------------------------------------------------------------- HTTP 小工具
+
+function sendJson(res, status, obj, extraHeaders) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
     ...CORS,
+    ...(extraHeaders || {}),
   });
   res.end(body);
 }
@@ -70,13 +199,431 @@ function readBody(req, limit = 64 * 1024 * 1024) {
   });
 }
 
-function authorized(req) {
+async function readJsonBody(req) {
+  const raw = await readBody(req, 4 * 1024 * 1024);
+  if (!raw.length) return {};
+  try { return JSON.parse(raw.toString('utf8')); } catch { return null; }
+}
+
+function safeEq(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  if (x.length !== y.length) return false;
+  return crypto.timingSafeEqual(x, y);
+}
+
+function clientKeys() {
+  return [...envApiKeys, ...(config.clientKeys || [])];
+}
+
+function authorizedClient(req) {
+  const keys = clientKeys();
   const auth = req.headers['authorization'] || '';
   const m = /^Bearer\s+(.+)$/i.exec(auth);
-  if (m && API_KEYS.includes(m[1].trim())) return true;
+  if (m && keys.includes(m[1].trim())) return true;
   const xkey = req.headers['x-api-key'];
-  return typeof xkey === 'string' && API_KEYS.includes(xkey.trim());
+  return typeof xkey === 'string' && keys.includes(xkey.trim());
 }
+
+function authorizedAdmin(req) {
+  const pw = getAdminPassword();
+  if (!pw) return false;
+  const h = req.headers['x-admin-key'];
+  if (typeof h === 'string' && safeEq(h, pw)) return true;
+  const ck = req.headers.cookie || '';
+  const m = /(?:^|;\s*)astra_admin=([^;]+)/.exec(ck);
+  if (m) {
+    try { if (safeEq(decodeURIComponent(m[1]), pw)) return true; } catch {}
+  }
+  return false;
+}
+
+function joinUpstreamUrl(baseUrl, pathname, search) {
+  const b = String(baseUrl || '').trim().replace(/\/+$/, '');
+  let p = pathname;
+  if (b.endsWith('/v1') && p.startsWith('/v1/')) p = p.slice(3);
+  return b + p + (search || '');
+}
+
+// ---------------------------------------------------------------- 管理后台 API
+
+function adminState() {
+  const now = Date.now();
+  return {
+    ok: true,
+    dataDir: DATA_DIR,
+    models: config.models.map((m) => ({
+      id: m.id,
+      enabled: m.enabled !== false,
+      sources: m.sources.map((s) => {
+        const st = stGet(s.id);
+        return {
+          id: s.id,
+          name: s.name || '',
+          baseUrl: s.baseUrl || '',
+          model: s.model || '',
+          enabled: s.enabled !== false,
+          apiKeyMask: maskKey(s.apiKey),
+          hasApiKey: !!s.apiKey,
+          state: {
+            failures: st.failures || 0,
+            cooldownRemainMs: Math.max(0, (st.cooldownUntil || 0) - now),
+            lastError: st.lastError || '',
+            lastFailAt: st.lastFailAt || 0,
+            lastOkAt: st.lastOkAt || 0,
+          },
+        };
+      }),
+    })),
+  };
+}
+
+function findModel(id) {
+  return config.models.find((m) => m.id === id);
+}
+
+function findSource(modelId, sourceId) {
+  const m = findModel(String(modelId || ''));
+  if (!m) return null;
+  const idx = m.sources.findIndex((s) => s.id === sourceId);
+  if (idx < 0) return null;
+  return { model: m, source: m.sources[idx], index: idx };
+}
+
+async function testSource(src) {
+  const t0 = Date.now();
+  const url = joinUpstreamUrl(src.baseUrl, '/v1/models', '');
+  try {
+    const r = await fetch(url, {
+      headers: src.apiKey ? { authorization: `Bearer ${src.apiKey}` } : {},
+      signal: AbortSignal.timeout(15000),
+    });
+    const raw = await r.text();
+    let count = null;
+    try {
+      const j = JSON.parse(raw);
+      if (j && Array.isArray(j.data)) count = j.data.length;
+      else if (j && Array.isArray(j.models)) count = j.models.length;
+    } catch {}
+    if (r.ok) {
+      markSuccess(src.id);
+      return { ok: true, status: r.status, ms: Date.now() - t0, detail: count != null ? `可用，/models 返回 ${count} 个模型` : '可用' };
+    }
+    return { ok: false, status: r.status, ms: Date.now() - t0, detail: `HTTP ${r.status}: ${raw.replace(/\s+/g, ' ').slice(0, 180)}` };
+  } catch (e) {
+    return { ok: false, status: 0, ms: Date.now() - t0, detail: `连接失败: ${String((e && e.message) || e).slice(0, 200)}` };
+  }
+}
+
+async function handleAdminApi(req, res, u) {
+  if (req.method === 'POST' && u.pathname === '/admin/api/login') {
+    const body = await readJsonBody(req);
+    if (!body || typeof body.password !== 'string') return sendJson(res, 400, { error: { message: '缺少 password' } });
+    if (!safeEq(body.password.trim(), getAdminPassword())) return sendJson(res, 401, { error: { message: '密码不正确' } });
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': `astra_admin=${encodeURIComponent(getAdminPassword())}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+      ...CORS,
+    });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (!authorizedAdmin(req)) return sendJson(res, 401, { error: { message: '未登录或密码错误' } });
+
+  if (req.method === 'GET' && u.pathname === '/admin/api/state') {
+    return sendJson(res, 200, adminState());
+  }
+
+  if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
+
+  const action = u.pathname.slice('/admin/api/'.length);
+  const body = await readJsonBody(req);
+  if (body === null) return sendJson(res, 400, { error: { message: '请求体必须是 JSON' } });
+
+  try {
+    if (action === 'model/add') {
+      const id = String(body.id || '').trim();
+      if (!id) return sendJson(res, 400, { error: { message: '模型名不能为空' } });
+      if (id.length > 200) return sendJson(res, 400, { error: { message: '模型名太长' } });
+      if (findModel(id)) return sendJson(res, 409, { error: { message: `模型 "${id}" 已存在` } });
+      config.models.push({ id, enabled: true, sources: [] });
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'model/update') {
+      const m = findModel(String(body.id || ''));
+      if (!m) return sendJson(res, 404, { error: { message: '模型不存在' } });
+      if (typeof body.enabled === 'boolean') m.enabled = body.enabled;
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'model/delete') {
+      const id = String(body.id || '');
+      const i = config.models.findIndex((m) => m.id === id);
+      if (i < 0) return sendJson(res, 404, { error: { message: '模型不存在' } });
+      for (const s of config.models[i].sources) srcState.delete(s.id);
+      config.models.splice(i, 1);
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'source/add') {
+      const m = findModel(String(body.modelId || ''));
+      if (!m) return sendJson(res, 404, { error: { message: '模型不存在' } });
+      const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(baseUrl)) return sendJson(res, 400, { error: { message: 'Base URL 必须以 http:// 或 https:// 开头' } });
+      const src = {
+        id: newId(),
+        name: String(body.name || '').trim() || hostLabel(baseUrl),
+        baseUrl,
+        apiKey: String(body.apiKey || '').trim(),
+        model: String(body.model || '').trim(),
+        enabled: true,
+      };
+      m.sources.push(src);
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'source/update') {
+      const hit = findSource(body.modelId, body.sourceId);
+      if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
+      const s = hit.source;
+      let changed = false;
+      if (typeof body.name === 'string') { s.name = body.name.trim() || hostLabel(s.baseUrl); changed = true; }
+      if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) {
+        const b = body.baseUrl.trim().replace(/\/+$/, '');
+        if (!/^https?:\/\//i.test(b)) return sendJson(res, 400, { error: { message: 'Base URL 必须以 http:// 或 https:// 开头' } });
+        s.baseUrl = b; changed = true;
+      }
+      if (typeof body.apiKey === 'string' && body.apiKey.trim() !== '') { s.apiKey = body.apiKey.trim(); changed = true; }
+      if (typeof body.model === 'string') { s.model = body.model.trim(); changed = true; }
+      if (typeof body.enabled === 'boolean') s.enabled = body.enabled;
+      if (changed) srcState.delete(s.id);
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'source/delete') {
+      const hit = findSource(body.modelId, body.sourceId);
+      if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
+      hit.model.sources.splice(hit.index, 1);
+      srcState.delete(body.sourceId);
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'source/move') {
+      const hit = findSource(body.modelId, body.sourceId);
+      if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
+      const dir = body.dir === 'up' ? -1 : body.dir === 'down' ? 1 : 0;
+      const j = hit.index + dir;
+      if (dir && j >= 0 && j < hit.model.sources.length) {
+        const arr = hit.model.sources;
+        [arr[hit.index], arr[j]] = [arr[j], arr[hit.index]];
+        saveConfig();
+      }
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'source/test') {
+      const hit = findSource(body.modelId, body.sourceId);
+      if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
+      const r = await testSource(hit.source);
+      return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
+    }
+
+    return sendJson(res, 404, { error: { message: 'Not found' } });
+  } catch (e) {
+    console.error('[astra-relay] admin api error:', e);
+    return sendJson(res, 500, { error: { message: String((e && e.message) || e) } });
+  }
+}
+
+// ---------------------------------------------------------------- 代理 + 故障切换
+
+function pickAttemptOrder(sources) {
+  const now = Date.now();
+  const ready = [];
+  const cooling = [];
+  for (const s of sources) {
+    const st = srcState.get(s.id);
+    if (st && st.cooldownUntil > now) cooling.push({ s, until: st.cooldownUntil });
+    else ready.push(s);
+  }
+  cooling.sort((a, b) => a.until - b.until);
+  return [...ready, ...cooling.map((x) => x.s)];
+}
+
+// 返回：{ done:true } 表示已经给客户端写完响应（成功或透传客户端错误）
+//       { fail:true, error, status } 表示这个源不可用，可以换下一个
+async function trySource(source, ctx) {
+  const { pathname, search, rawBody, payload, req, res } = ctx;
+  const ac = new AbortController();
+  let timedOut = false;
+  let clientClosed = false;
+  const onClose = () => {
+    if (!res.writableEnded) { clientClosed = true; try { ac.abort(new Error('client closed')); } catch {} }
+  };
+  res.on('close', onClose);
+  const isStreamReq = !!(payload && payload.stream === true);
+  const timer = setTimeout(() => { timedOut = true; try { ac.abort(new Error('timeout')); } catch {} }, isStreamReq ? STREAM_TIMEOUT_MS : NONSTREAM_TIMEOUT_MS);
+  const started = Date.now();
+  try {
+    let bodyToSend = rawBody;
+    if (source.model && payload && source.model !== payload.model) {
+      bodyToSend = Buffer.from(JSON.stringify({ ...payload, model: source.model }));
+    }
+    const url = joinUpstreamUrl(source.baseUrl, pathname, search);
+    const headers = { 'content-type': 'application/json', accept: req.headers.accept || '*/*' };
+    if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
+
+    const r = await fetch(url, { method: 'POST', headers, body: bodyToSend, signal: ac.signal });
+
+    // 客户端自身错误：原样透传，不切换、也不记失败
+    if ([400, 413, 415, 422].includes(r.status)) {
+      const text = await r.text();
+      const ct = r.headers.get('content-type') || 'application/json; charset=utf-8';
+      if (!res.headersSent) {
+        res.writeHead(r.status, { 'content-type': ct, ...CORS });
+        res.end(text);
+      }
+      return { done: true, passthrough: true, ms: Date.now() - started };
+    }
+
+    if (r.status >= 200 && r.status < 300) {
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/event-stream')) {
+        clearTimeout(timer);
+        if (!res.headersSent) {
+          res.writeHead(r.status, {
+            'content-type': r.headers.get('content-type'),
+            'cache-control': 'no-cache',
+            'x-accel-buffering': 'no',
+            ...CORS,
+          });
+          res.flushHeaders();
+        }
+        try {
+          if (r.body) {
+            for await (const chunk of r.body) {
+              if (res.writableEnded) break;
+              res.write(chunk);
+            }
+          }
+        } catch (e) {
+          // 流已经开始，无法切换；直接收尾
+        }
+        try { res.end(); } catch {}
+        return { done: true, streamed: true, ms: Date.now() - started };
+      }
+
+      // 普通 JSON 响应
+      const text = await r.text();
+      clearTimeout(timer);
+      let isErrBody = false;
+      try {
+        const j = JSON.parse(text);
+        if (j && j.error && !j.choices && !j.output && !j.data) isErrBody = true;
+      } catch {}
+      if (isErrBody) {
+        return { fail: true, status: r.status, error: `上游返回错误: ${text.replace(/\s+/g, ' ').slice(0, 200)}` };
+      }
+      if (!res.headersSent) {
+        const ctOut = r.headers.get('content-type') || 'application/json; charset=utf-8';
+        res.writeHead(r.status, { 'content-type': ctOut, 'content-length': Buffer.byteLength(text), ...CORS });
+        res.end(text);
+      }
+      return { done: true, ms: Date.now() - started };
+    }
+
+    // 其它非 2xx：记失败，换下一个源
+    const text = await r.text().catch(() => '');
+    clearTimeout(timer);
+    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+  } catch (e) {
+    if (clientClosed) return { clientClosed: true };
+    const msg = timedOut ? `超时（${isStreamReq ? STREAM_TIMEOUT_MS : NONSTREAM_TIMEOUT_MS}ms 无响应）` : `连接失败: ${String((e && e.message) || e).slice(0, 200)}`;
+    return { fail: true, status: 0, error: msg };
+  } finally {
+    clearTimeout(timer);
+    res.off('close', onClose);
+  }
+}
+
+async function handleProxy(req, res, u) {
+  if (!authorizedClient(req)) {
+    sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
+    return { status: 401 };
+  }
+  const rawBody = await readBody(req);
+  let payload = null;
+  try { payload = JSON.parse(rawBody.toString('utf8')); } catch {}
+  if (!payload || typeof payload !== 'object' || !payload.model) {
+    sendJson(res, 400, { error: { message: 'Request body must be JSON with "model"', type: 'invalid_request_error' } });
+    return { status: 400 };
+  }
+  const modelId = String(payload.model);
+  const model = findModel(modelId);
+  if (!model) {
+    const ids = config.models.filter((m) => m.enabled !== false).map((m) => m.id);
+    sendJson(res, 404, {
+      error: {
+        message: `model "${modelId}" is not available on this relay (available: ${ids.join(', ') || 'none'})`,
+        type: 'invalid_request_error',
+        code: 'model_not_found',
+      },
+    });
+    return { status: 404 };
+  }
+  if (model.enabled === false) {
+    sendJson(res, 404, { error: { message: `model "${modelId}" is disabled on this relay`, type: 'invalid_request_error', code: 'model_not_found' } });
+    return { status: 404 };
+  }
+  const enabledSources = model.sources.filter((s) => s.enabled !== false);
+  if (!enabledSources.length) {
+    sendJson(res, 503, { error: { message: `model "${modelId}" 还没有配置可用的上游源`, type: 'api_error', code: 'no_upstream' } });
+    return { status: 503 };
+  }
+  if (!enabledSources.some((s) => s.baseUrl)) {
+    sendJson(res, 503, { error: { message: `model "${modelId}" 的上游源缺少 Base URL`, type: 'api_error', code: 'no_upstream' } });
+    return { status: 503 };
+  }
+
+  const order = pickAttemptOrder(enabledSources);
+  const errors = [];
+  let last = null;
+  for (const src of order) {
+    const r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
+    if (r.done) {
+      markSuccess(src.id);
+      return { status: res.statusCode, note: `model=${modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}` };
+    }
+    if (r.clientClosed) {
+      return { status: 499, note: `model=${modelId} source=${src.name || src.id} client closed` };
+    }
+    last = r;
+    markFailure(src.id, r.error);
+    errors.push(`[${src.name || src.id}] ${r.error}`);
+    if (res.headersSent) break;
+  }
+  const status = last && last.status >= 400 && last.status < 600 ? last.status : 502;
+  sendJson(res, status, {
+    error: {
+      message: `所有上游源均失败（${order.length} 个）：${errors.join('；')}`,
+      type: 'api_error',
+      code: 'upstream_failed',
+    },
+  });
+  return { status, note: `model=${modelId} all upstream sources failed: ${errors.join(' | ').slice(0, 400)}` };
+}
+
+// ---------------------------------------------------------------- 主路由
+
+let ADMIN_HTML = null;
+try { ADMIN_HTML = fs.readFileSync(path.join(HERE, 'admin.html'), 'utf8'); } catch { ADMIN_HTML = '<h1>admin.html missing</h1>'; }
 
 const server = http.createServer(async (req, res) => {
   const started = Date.now();
@@ -92,16 +639,35 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/health')) {
       status = 200;
-      return sendJson(res, 200, { status: 'ok', service: 'astra-relay', upstream: UPSTREAM_BASE });
+      const enabled = config.models.filter((m) => m.enabled !== false);
+      return sendJson(res, 200, {
+        status: 'ok',
+        service: 'astra-relay',
+        models: enabled.map((m) => m.id),
+        sources: enabled.reduce((n, m) => n + m.sources.filter((s) => s.enabled !== false).length, 0),
+        admin: '/admin',
+      });
+    }
+
+    if (req.method === 'GET' && u.pathname === '/admin') {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(ADMIN_HTML);
+    }
+
+    if (u.pathname.startsWith('/admin/api/')) {
+      await handleAdminApi(req, res, u);
+      status = res.statusCode;
+      return;
     }
 
     if (req.method === 'GET' && u.pathname === '/v1/models') {
-      if (!authorized(req)) {
+      if (!authorizedClient(req)) {
         status = 401;
         return sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
       }
       status = 200;
-      const ids = MODELS.length ? MODELS : ['gpt-6.3-astra'];
+      const ids = config.models.filter((m) => m.enabled !== false).map((m) => m.id);
       return sendJson(res, 200, {
         object: 'list',
         data: ids.map((id) => ({ id, object: 'model', created: 1735689600, owned_by: 'astra-relay' })),
@@ -109,76 +675,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && PROXY_PATHS.has(u.pathname)) {
-      if (!authorized(req)) {
-        status = 401;
-        return sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
-      }
-
-      const raw = await readBody(req);
-      let payload = null;
-      try {
-        payload = JSON.parse(raw.toString('utf8'));
-      } catch {
-        status = 400;
-        return sendJson(res, 400, { error: { message: 'Request body must be valid JSON', type: 'invalid_request_error' } });
-      }
-
-      if (MODELS.length && payload && payload.model && !MODELS.includes(payload.model)) {
-        status = 404;
-        return sendJson(res, 404, {
-          error: {
-            message: `model "${payload.model}" is not available on this relay (available: ${MODELS.join(', ')})`,
-            type: 'invalid_request_error',
-            code: 'model_not_found',
-          },
-        });
-      }
-
-      const ac = new AbortController();
-      res.on('close', () => {
-        if (!res.writableEnded) ac.abort();
-      });
-
-      const upstreamRes = await fetch(upstreamUrl(u.pathname, u.search), {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${UPSTREAM_KEY}`,
-          accept: req.headers.accept || '*/*',
-        },
-        body: raw,
-        signal: ac.signal,
-      });
-
-      status = upstreamRes.status;
-      const ctype = upstreamRes.headers.get('content-type') || 'application/json; charset=utf-8';
-      const isSse = ctype.includes('text/event-stream');
-      const headers = { 'content-type': ctype, 'cache-control': 'no-cache', ...CORS };
-      if (isSse) headers['x-accel-buffering'] = 'no';
-      res.writeHead(upstreamRes.status, headers);
-      if (isSse) res.flushHeaders();
-      if (upstreamRes.body) {
-        for await (const chunk of upstreamRes.body) {
-          res.write(chunk);
-        }
-      }
-      res.end();
-      note = `model=${payload?.model || '-'} stream=${isSse}`;
+      const r = await handleProxy(req, res, u);
+      status = r.status;
+      note = r.note || '';
       return;
     }
 
     status = 404;
     return sendJson(res, 404, { error: { message: 'Not found', type: 'invalid_request_error' } });
   } catch (e) {
-    if (e && e.name === 'AbortError') {
-      status = 499;
-      note = 'client closed';
-    } else {
-      status = 502;
-      note = String((e && e.message) || e);
-    }
+    status = 500;
+    note = String((e && e.message) || e);
     if (!res.headersSent) {
-      sendJson(res, status, { error: { message: `upstream error: ${note}`, type: 'api_error' } });
+      try { sendJson(res, 502, { error: { message: `relay error: ${note}`, type: 'api_error' } }); } catch {}
     } else {
       try { res.end(); } catch {}
     }
@@ -193,5 +702,8 @@ server.timeout = 0;
 server.keepAliveTimeout = 65000;
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[astra-relay] listening on :${PORT}, upstream=${UPSTREAM_BASE}, models=${MODELS.join(',') || '(all)'}`);
+  console.log(`[astra-relay] listening on :${PORT}`);
+  console.log(`[astra-relay] data dir: ${DATA_DIR} (config: ${CONFIG_FILE})`);
+  console.log(`[astra-relay] models: ${config.models.map((m) => `${m.id}(${m.sources.length}源)`).join(', ') || '(空)'}`);
+  if (!ENV_ADMIN_PASSWORD) console.log(`[astra-relay] ADMIN_PASSWORD 未设置，后台密码使用配置文件里的值：${config.adminPassword}`);
 });
