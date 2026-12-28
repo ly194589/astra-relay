@@ -34,6 +34,3 @@ jobs:
 
       - name: Push image
         run: sudo -n buildah --storage-driver vfs push "ghcr.io/${{ github.repository }}:latest"
-
-      - name: Show pushed digest
-        run: sudo -n buildah --storage-driver vfs inspect --format '{{.Digest}}' "ghcr.io/${{ github.repository }}:latest"
