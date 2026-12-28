@@ -46,6 +46,21 @@ const COOLDOWN_MAX_MS = Math.max(COOLDOWN_BASE_MS, Number(process.env.FAILOVER_M
 
 const PROXY_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings', '/v1/completions']);
 
+// 星驰等站只放行「最新官方 Codex CLI」的 /v1/responses 请求（旧版本 UA 回 403 client_not_allowed，
+// 非流式回 400 upstream_error）。桥接/重试时统一用一套最新的 Codex CLI 身份头，并强制 stream:true。
+const CODEX_CLIENT_VERSION = '0.180.0';
+const CODEX_CLIENT_UA = `codex_cli_rs/${CODEX_CLIENT_VERSION} (Windows 11; x86_64)`;
+
+function codexClientHeaders() {
+  return {
+    'user-agent': CODEX_CLIENT_UA,
+    originator: 'codex_cli_rs',
+    'openai-beta': 'responses=experimental',
+    version: CODEX_CLIENT_VERSION,
+    session_id: crypto.randomUUID(),
+  };
+}
+
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'authorization, content-type, x-api-key, openai-beta',
@@ -711,21 +726,114 @@ async function pipeResponsesStreamAsChatSSE(upstreamBody, res, fallbackModel) {
   return { error: '' };
 }
 
+// 只消费不上报：把 Responses 的 SSE 流聚合出最终的 response 对象（用于客户端要非流式 JSON 的场景）
+async function collectResponsesStream(upstreamBody) {
+  const decoder = new TextDecoder();
+  let buf = '';
+  let finalResp = null;
+  let streamErr = '';
+  const handleBlock = (block) => {
+    let evName = '';
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('event:')) evName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    const dataStr = dataLines.join('\n');
+    if (!dataStr || dataStr === '[DONE]') return;
+    let j;
+    try { j = JSON.parse(dataStr); } catch { return; }
+    const type = String(j.type || evName || '');
+    if (type === 'response.completed' || type === 'response.incomplete') {
+      if (j.response) finalResp = j.response;
+    } else if (type === 'response.failed' || type === 'error') {
+      const msg = (j.error && (j.error.message || j.error.code)) || (j.response && j.response.error && j.response.error.message) || j.message || 'responses stream error';
+      streamErr = String(msg).slice(0, 200);
+    }
+  };
+  try {
+    if (upstreamBody) {
+      for await (const chunk of upstreamBody) {
+        buf += decoder.decode(chunk, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          handleBlock(block);
+        }
+      }
+      if (buf.trim()) handleBlock(buf);
+    }
+  } catch (e) {
+    return { error: String((e && e.message) || e).slice(0, 200) };
+  }
+  if (finalResp) return { response: finalResp };
+  if (streamErr) return { error: streamErr };
+  return { error: 'Responses 流未返回完成事件' };
+}
+
+// 客户端直连 /v1/responses 被上游以「不是受支持的客户端」或「非流式 upstream_error」拒绝时，
+// 改用标准 Codex CLI 身份头并强制 stream:true 重试一次（必要时把流聚合回非流式 JSON）。
+async function tryResponsesWithCodexIdentity(source, ctx) {
+  const { payload, req, res, ac } = ctx;
+  const started = Date.now();
+  const isStream = !!(payload && payload.stream === true);
+  const body = { ...payload, stream: true };
+  if (source.model && body.model !== source.model) body.model = source.model;
+  const url = joinUpstreamUrl(source.baseUrl, '/v1/responses', '');
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders() };
+  if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
+  const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
+  if (!(r.status >= 200 && r.status < 300)) {
+    const text = await r.text().catch(() => '');
+    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+  }
+  const ct = (r.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/event-stream')) {
+    if (!isStream) {
+      const col = await collectResponsesStream(r.body);
+      if (col.error) return { fail: true, status: 502, error: `Responses 重试失败: ${col.error}` };
+      const out = JSON.stringify(col.response);
+      if (!res.headersSent) {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(out), ...CORS });
+        res.end(out);
+      }
+      return { done: true, ms: Date.now() - started, note: 'responses codex-header retry (buffered stream)' };
+    }
+    if (!res.headersSent) {
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type'), 'cache-control': 'no-cache', 'x-accel-buffering': 'no', ...CORS });
+      res.flushHeaders();
+    }
+    try {
+      if (r.body) {
+        for await (const chunk of r.body) {
+          if (res.writableEnded) break;
+          res.write(chunk);
+        }
+      }
+    } catch {}
+    try { res.end(); } catch {}
+    return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream' };
+  }
+  const text = await r.text();
+  if (!res.headersSent) {
+    res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), ...CORS });
+    res.end(text);
+  }
+  return { done: true, ms: Date.now() - started, note: 'responses codex-header retry' };
+}
+
 async function trySourceViaResponses(source, ctx) {
   const { payload, req, res, ac } = ctx;
   const started = Date.now();
   const isStream = !!(payload && payload.stream === true);
   const rp = chatToResponsesPayload(payload);
+  // 星驰等站对非流式 /v1/responses 回 400 upstream_error，统一用流式请求，再按客户端要求转换
+  rp.stream = true;
   if (source.model) rp.model = source.model;
   const url = joinUpstreamUrl(source.baseUrl, '/v1/responses', '');
-  const headers = { 'content-type': 'application/json', accept: isStream ? 'text/event-stream' : 'application/json' };
-  for (const h of ['user-agent', 'originator', 'openai-beta', 'session_id', 'session-id', 'conversation_id', 'chatgpt-account-id']) {
-    const v = req.headers[h];
-    if (typeof v === 'string' && v) headers[h] = v;
-  }
-  for (const [k, v] of Object.entries(req.headers)) {
-    if ((k.startsWith('x-codex-') || k.startsWith('x-stainless-')) && typeof v === 'string' && v) headers[k] = v;
-  }
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders() };
   if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
 
   const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(rp), signal: ac.signal });
@@ -734,13 +842,25 @@ async function trySourceViaResponses(source, ctx) {
     return { fail: true, status: r.status, error: `Responses 桥接 HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
   }
   const ct = (r.headers.get('content-type') || '').toLowerCase();
-  if (isStream && ct.includes('text/event-stream')) {
-    const out = await pipeResponsesStreamAsChatSSE(r.body, res, payload.model);
-    if (out.error) {
-      if (!res.headersSent) return { fail: true, status: 502, error: `Responses 桥接失败: ${out.error}` };
-      return { done: true, streamed: true, ms: Date.now() - started, note: `responses bridge stream ended with error: ${out.error}` };
+  if (ct.includes('text/event-stream')) {
+    if (isStream) {
+      const out = await pipeResponsesStreamAsChatSSE(r.body, res, payload.model);
+      if (out.error) {
+        if (!res.headersSent) return { fail: true, status: 502, error: `Responses 桥接失败: ${out.error}` };
+        return { done: true, streamed: true, ms: Date.now() - started, note: `responses bridge stream ended with error: ${out.error}` };
+      }
+      return { done: true, streamed: true, ms: Date.now() - started, note: 'responses bridge stream' };
     }
-    return { done: true, streamed: true, ms: Date.now() - started, note: 'responses bridge stream' };
+    // 客户端要的是非流式 chat.completion：聚合流里的 response.completed 再转回 JSON
+    const col = await collectResponsesStream(r.body);
+    if (col.error) return { fail: true, status: 502, error: `Responses 桥接失败: ${col.error}` };
+    const chat = responsesJsonToChat(col.response, payload.model);
+    if (!res.headersSent) {
+      const body = JSON.stringify(chat);
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
+      res.end(body);
+    }
+    return { done: true, ms: Date.now() - started, note: 'responses bridge (buffered stream)' };
   }
 
   const text = await r.text();
@@ -821,9 +941,11 @@ async function trySource(source, ctx) {
       const text = await r.text();
       // 例外：上游明确回复「该接口已停用」说明是这个源不支持当前接口，继续切下一个源
       let endpointDisabled = false;
+      let errorType = '';
       try {
         const j = JSON.parse(text);
         const code = j && j.error && j.error.code;
+        errorType = (j && j.error && j.error.type) || '';
         if (code === 'chat_completions_disabled' || code === 'endpoint_disabled') endpointDisabled = true;
       } catch {}
       if (endpointDisabled) {
@@ -835,6 +957,12 @@ async function trySource(source, ctx) {
         }
         clearTimeout(timer);
         return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+      }
+      // 星驰对非流式 /v1/responses 回 400 upstream_error：改用最新 Codex CLI 身份头 + 强制流式重试
+      if (pathname.endsWith('/responses') && errorType === 'upstream_error') {
+        const retried = await tryResponsesWithCodexIdentity(source, { payload, req, res, ac });
+        clearTimeout(timer);
+        return retried;
       }
       const ct = r.headers.get('content-type') || 'application/json; charset=utf-8';
       if (!res.headersSent) {
@@ -892,6 +1020,17 @@ async function trySource(source, ctx) {
 
     // 其它非 2xx：记失败，换下一个源
     const text = await r.text().catch(() => '');
+    if (pathname.endsWith('/responses') && r.status >= 400 && r.status < 500) {
+      let code = '';
+      let errorType = '';
+      try { const j = JSON.parse(text); code = (j && j.error && j.error.code) || ''; errorType = (j && j.error && j.error.type) || ''; } catch {}
+      // 星驰等站：旧客户端/中转被回 403 client_not_allowed → 用最新 Codex CLI 身份头重试
+      if (code === 'client_not_allowed' || errorType === 'upstream_error') {
+        const retried = await tryResponsesWithCodexIdentity(source, { payload, req, res, ac });
+        clearTimeout(timer);
+        return retried;
+      }
+    }
     clearTimeout(timer);
     return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
   } catch (e) {
