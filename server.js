@@ -458,6 +458,331 @@ function pickAttemptOrder(sources) {
   return [...ready, ...cooling.map((x) => x.s)];
 }
 
+// ---------------------------------------------------------------- Responses API 桥接
+// 有些站（如星驰）停用了 /v1/chat/completions，只允许 /v1/responses。
+// 当 chat/completions 请求被上游以 chat_completions_disabled 拒绝时，自动把同一个请求翻译成
+// Responses API 再发一次，并把结果（普通 JSON 或 SSE 流）翻译回 chat.completion / chat.completion.chunk 格式。
+
+function contentToText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const p of content) {
+      if (typeof p === 'string') { parts.push(p); continue; }
+      if (!p || typeof p !== 'object') continue;
+      if (typeof p.text === 'string') parts.push(p.text);
+    }
+    return parts.join('');
+  }
+  if (content == null) return '';
+  return String(content);
+}
+
+function chatMessagesToResponsesInput(messages) {
+  const input = [];
+  for (const m of messages || []) {
+    if (!m || typeof m !== 'object') continue;
+    const role = String(m.role || 'user');
+    if (role === 'tool' || role === 'function') {
+      input.push({ type: 'function_call_output', call_id: String(m.tool_call_id || m.name || ''), output: contentToText(m.content) });
+      continue;
+    }
+    if (role === 'assistant') {
+      const text = contentToText(m.content);
+      if (text) input.push({ type: 'message', role: 'assistant', content: text });
+      if (Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          const fn = (tc && tc.function) || {};
+          input.push({
+            type: 'function_call',
+            call_id: String((tc && tc.id) || ''),
+            name: String(fn.name || ''),
+            arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments || {}),
+          });
+        }
+      }
+      continue;
+    }
+    const text = contentToText(m.content);
+    if (text) input.push({ type: 'message', role: role === 'developer' ? 'developer' : (role === 'system' ? 'system' : 'user'), content: text });
+  }
+  return input;
+}
+
+function chatToResponsesPayload(payload) {
+  const out = { model: payload.model, store: false };
+  out.input = chatMessagesToResponsesInput(payload.messages);
+  if (typeof payload.instructions === 'string' && payload.instructions) out.instructions = payload.instructions;
+  const maxOut = payload.max_completion_tokens != null ? payload.max_completion_tokens : payload.max_tokens;
+  if (maxOut != null) out.max_output_tokens = maxOut;
+  if (payload.temperature != null) out.temperature = payload.temperature;
+  if (payload.top_p != null) out.top_p = payload.top_p;
+  if (payload.stream != null) out.stream = !!payload.stream;
+  if (Array.isArray(payload.tools) && payload.tools.length) {
+    const tools = [];
+    for (const t of payload.tools) {
+      if (t && t.type === 'function' && t.function) {
+        const fn = t.function;
+        const tool = { type: 'function', name: String(fn.name || ''), parameters: fn.parameters || { type: 'object', properties: {} } };
+        if (fn.description) tool.description = String(fn.description);
+        tools.push(tool);
+      } else if (t && typeof t === 'object' && t.type) {
+        tools.push(t);
+      }
+    }
+    if (tools.length) out.tools = tools;
+  }
+  if (payload.tool_choice != null) {
+    if (typeof payload.tool_choice === 'string') out.tool_choice = payload.tool_choice;
+    else if (payload.tool_choice && payload.tool_choice.type === 'function' && payload.tool_choice.function) out.tool_choice = { type: 'function', name: payload.tool_choice.function.name };
+    else out.tool_choice = payload.tool_choice;
+  }
+  if (payload.parallel_tool_calls != null) out.parallel_tool_calls = payload.parallel_tool_calls;
+  if (typeof payload.user === 'string' && payload.user) out.user = payload.user;
+  return out;
+}
+
+function mapResponsesUsage(u) {
+  if (!u || typeof u !== 'object') return undefined;
+  const out = {
+    prompt_tokens: Number(u.input_tokens || 0),
+    completion_tokens: Number(u.output_tokens || 0),
+    total_tokens: Number(u.total_tokens != null ? u.total_tokens : (Number(u.input_tokens || 0) + Number(u.output_tokens || 0))),
+  };
+  if (u.input_tokens_details && u.input_tokens_details.cached_tokens != null) out.prompt_tokens_details = { cached_tokens: u.input_tokens_details.cached_tokens };
+  if (u.output_tokens_details && u.output_tokens_details.reasoning_tokens != null) out.completion_tokens_details = { reasoning_tokens: u.output_tokens_details.reasoning_tokens };
+  return out;
+}
+
+function responsesJsonToChat(resp, fallbackModel) {
+  let text = '';
+  let reasoning = '';
+  const toolCalls = [];
+  const output = Array.isArray(resp.output) ? resp.output : [];
+  for (const item of output) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'message' && Array.isArray(item.content)) {
+      for (const p of item.content) {
+        if (p && (p.type === 'output_text' || p.type === 'text') && typeof p.text === 'string') text += p.text;
+        else if (p && p.type === 'refusal' && typeof p.refusal === 'string') text += p.refusal;
+      }
+    } else if (item.type === 'function_call') {
+      toolCalls.push({
+        id: item.call_id || item.id || ('call_' + toolCalls.length),
+        type: 'function',
+        function: { name: item.name || '', arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}) },
+      });
+    } else if (item.type === 'reasoning') {
+      const sum = item.summary || item.content;
+      if (Array.isArray(sum)) for (const s of sum) { if (s && typeof s.text === 'string') reasoning += s.text; }
+    }
+  }
+  if (!text && typeof resp.output_text === 'string') text = resp.output_text;
+  const status = resp.status || '';
+  let finish = toolCalls.length ? 'tool_calls' : 'stop';
+  if (status === 'incomplete') {
+    const reason = resp.incomplete_details && resp.incomplete_details.reason;
+    if (reason === 'max_output_tokens' && !toolCalls.length) finish = 'length';
+    else if (reason === 'content_filter') finish = 'content_filter';
+  }
+  const message = { role: 'assistant', content: text || (toolCalls.length ? null : '') };
+  if (reasoning) message.reasoning_content = reasoning;
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  const out = {
+    id: resp.id || ('chatcmpl-' + Date.now()),
+    object: 'chat.completion',
+    created: Number(resp.created_at || Math.floor(Date.now() / 1000)),
+    model: resp.model || fallbackModel || '',
+    choices: [{ index: 0, message, finish_reason: finish }],
+  };
+  const usage = mapResponsesUsage(resp.usage);
+  if (usage) out.usage = usage;
+  return out;
+}
+
+async function pipeResponsesStreamAsChatSSE(upstreamBody, res, fallbackModel) {
+  const decoder = new TextDecoder();
+  let buf = '';
+  let headersSent = false;
+  let id = 'chatcmpl-' + Date.now();
+  let model = fallbackModel || '';
+  let created = Math.floor(Date.now() / 1000);
+  const toolIndexByItem = new Map();
+  let toolCount = 0;
+  let finishReason = 'stop';
+  let usage;
+  let streamError = '';
+
+  const ensureHead = () => {
+    if (headersSent) return;
+    headersSent = true;
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no', ...CORS });
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    writeChunk({ role: 'assistant', content: '' }, null);
+  };
+  const writeChunk = (delta, finish, withUsage) => {
+    if (res.writableEnded) return;
+    const chunk = { id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] };
+    if (withUsage) chunk.usage = withUsage;
+    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+  };
+  const handle = (evName, dataStr) => {
+    if (!dataStr || dataStr === '[DONE]') return;
+    let j;
+    try { j = JSON.parse(dataStr); } catch { return; }
+    const type = String(j.type || evName || '');
+    if (type === 'response.created' || type === 'response.in_progress') {
+      const r = j.response || {};
+      if (r.id) id = r.id;
+      if (r.model) model = r.model;
+      if (r.created_at) created = r.created_at;
+      ensureHead();
+      return;
+    }
+    if (type === 'error' || type === 'response.failed') {
+      const msg = (j.error && (j.error.message || j.error.code)) || (j.response && j.response.error && j.response.error.message) || (j.message) || 'responses stream error';
+      if (!headersSent) streamError = String(msg).slice(0, 200);
+      return;
+    }
+    if (!headersSent) ensureHead();
+    if (type === 'response.output_text.delta') {
+      if (typeof j.delta === 'string' && j.delta) writeChunk({ content: j.delta }, null);
+    } else if (type === 'response.reasoning_text.delta' || type === 'response.reasoning_summary_text.delta') {
+      if (typeof j.delta === 'string' && j.delta) writeChunk({ reasoning_content: j.delta }, null);
+    } else if (type === 'response.output_item.added') {
+      const item = j.item || {};
+      if (item.type === 'function_call') {
+        const idx = toolCount++;
+        toolIndexByItem.set(item.id || item.call_id || ('i' + idx), idx);
+        writeChunk({ tool_calls: [{ index: idx, id: item.call_id || item.id || ('call_' + idx), type: 'function', function: { name: item.name || '', arguments: '' } }] }, null);
+      }
+    } else if (type === 'response.function_call_arguments.delta') {
+      const idx = toolIndexByItem.has(j.item_id) ? toolIndexByItem.get(j.item_id) : Math.max(0, toolCount - 1);
+      if (typeof j.delta === 'string' && j.delta) writeChunk({ tool_calls: [{ index: idx, function: { arguments: j.delta } }] }, null);
+    } else if (type === 'response.completed' || type === 'response.incomplete') {
+      const r = j.response || {};
+      if (r.id) id = r.id;
+      if (r.model) model = r.model;
+      usage = mapResponsesUsage(r.usage);
+      if (toolCount > 0) finishReason = 'tool_calls';
+      else if (type === 'response.incomplete' && r.incomplete_details && r.incomplete_details.reason === 'max_output_tokens') finishReason = 'length';
+      else finishReason = 'stop';
+    }
+  };
+
+  try {
+    if (upstreamBody) {
+      for await (const chunk of upstreamBody) {
+        buf += decoder.decode(chunk, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          let evName = '';
+          const dataLines = [];
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith('event:')) evName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length) handle(evName, dataLines.join('\n'));
+        }
+      }
+      // 处理没有以空行结尾的残余
+      if (buf.trim()) {
+        let evName = '';
+        const dataLines = [];
+        for (const line of buf.split(/\r?\n/)) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length) handle(evName, dataLines.join('\n'));
+      }
+    }
+  } catch (e) {
+    if (!headersSent) return { error: String((e && e.message) || e).slice(0, 200) };
+  }
+  if (!headersSent) {
+    if (streamError) return { error: streamError };
+    ensureHead();
+  }
+  writeChunk({}, finishReason, usage);
+  res.write('data: [DONE]\n\n');
+  res.end();
+  return { error: '' };
+}
+
+async function trySourceViaResponses(source, ctx) {
+  const { payload, req, res, ac } = ctx;
+  const started = Date.now();
+  const isStream = !!(payload && payload.stream === true);
+  const rp = chatToResponsesPayload(payload);
+  if (source.model) rp.model = source.model;
+  const url = joinUpstreamUrl(source.baseUrl, '/v1/responses', '');
+  const headers = { 'content-type': 'application/json', accept: isStream ? 'text/event-stream' : 'application/json' };
+  for (const h of ['user-agent', 'originator', 'openai-beta', 'session_id', 'session-id', 'conversation_id', 'chatgpt-account-id']) {
+    const v = req.headers[h];
+    if (typeof v === 'string' && v) headers[h] = v;
+  }
+  for (const [k, v] of Object.entries(req.headers)) {
+    if ((k.startsWith('x-codex-') || k.startsWith('x-stainless-')) && typeof v === 'string' && v) headers[k] = v;
+  }
+  if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
+
+  const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(rp), signal: ac.signal });
+  if (!(r.status >= 200 && r.status < 300)) {
+    const text = await r.text().catch(() => '');
+    return { fail: true, status: r.status, error: `Responses 桥接 HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+  }
+  const ct = (r.headers.get('content-type') || '').toLowerCase();
+  if (isStream && ct.includes('text/event-stream')) {
+    const out = await pipeResponsesStreamAsChatSSE(r.body, res, payload.model);
+    if (out.error) {
+      if (!res.headersSent) return { fail: true, status: 502, error: `Responses 桥接失败: ${out.error}` };
+      return { done: true, streamed: true, ms: Date.now() - started, note: `responses bridge stream ended with error: ${out.error}` };
+    }
+    return { done: true, streamed: true, ms: Date.now() - started, note: 'responses bridge stream' };
+  }
+
+  const text = await r.text();
+  let resp;
+  try { resp = JSON.parse(text); } catch { return { fail: true, status: 502, error: `Responses 桥接返回非 JSON: ${text.replace(/\s+/g, ' ').slice(0, 160)}` }; }
+  if (resp && resp.error) return { fail: true, status: r.status || 502, error: `Responses 桥接错误: ${JSON.stringify(resp.error).replace(/\s+/g, ' ').slice(0, 200)}` };
+  if (resp && Array.isArray(resp.choices)) {
+    // 上游其实直接回了 chat 格式，原样透传
+    if (!res.headersSent) {
+      const body = JSON.stringify(resp);
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
+      res.end(body);
+    }
+    return { done: true, ms: Date.now() - started, note: 'responses bridge (chat passthrough)' };
+  }
+  const chat = responsesJsonToChat(resp, payload.model);
+  if (!res.headersSent) {
+    if (isStream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no', ...CORS });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      const base = { id: chat.id, object: 'chat.completion.chunk', created: chat.created, model: chat.model };
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })}\n\n`);
+      const msg = chat.choices[0].message;
+      const delta = {};
+      if (msg.reasoning_content) delta.reasoning_content = msg.reasoning_content;
+      if (msg.content) delta.content = msg.content;
+      if (msg.tool_calls) delta.tool_calls = msg.tool_calls.map((tc, i) => ({ index: i, id: tc.id, type: 'function', function: tc.function }));
+      if (Object.keys(delta).length) res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+      const finalChunk = { ...base, choices: [{ index: 0, delta: {}, finish_reason: chat.choices[0].finish_reason }] };
+      if (chat.usage) finalChunk.usage = chat.usage;
+      res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    } else {
+      const body = JSON.stringify(chat);
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
+      res.end(body);
+    }
+  }
+  return { done: true, ms: Date.now() - started, note: 'responses bridge json' };
+}
+
 // 返回：{ done:true } 表示已经给客户端写完响应（成功或透传客户端错误）
 //       { fail:true, error, status } 表示这个源不可用，可以换下一个
 async function trySource(source, ctx) {
@@ -502,6 +827,12 @@ async function trySource(source, ctx) {
         if (code === 'chat_completions_disabled' || code === 'endpoint_disabled') endpointDisabled = true;
       } catch {}
       if (endpointDisabled) {
+        // 该源已停用 /v1/chat/completions：若客户端调用的正是 chat/completions，自动改用 Responses API 桥接再试一次
+        if (pathname.endsWith('/chat/completions')) {
+          const bridged = await trySourceViaResponses(source, { payload, req, res, ac });
+          clearTimeout(timer);
+          return bridged;
+        }
         clearTimeout(timer);
         return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
       }
@@ -619,7 +950,7 @@ async function handleProxy(req, res, u) {
     const r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
     if (r.done) {
       markSuccess(src.id);
-      return { status: res.statusCode, note: `model=${modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}` };
+      return { status: res.statusCode, note: `model=${modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
     }
     if (r.clientClosed) {
       return { status: 499, note: `model=${modelId} source=${src.name || src.id} client closed` };
