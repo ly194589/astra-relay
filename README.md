@@ -1,53 +1,46 @@
 # astra-relay
 
-极简单文件 OpenAI 兼容中转（Node 22，无第三方依赖，单文件 `server.js`），用于部署到 Altare Docker 应用，把上游的 OpenAI 兼容接口（如 `https://arcabox.org/v1`）用自有密钥对外提供。
+极简 OpenAI 兼容多源中转 + 管理后台（单文件 Node 服务，无第三方依赖），给 Altare 等 Docker 应用托管用。
 
-## 接口
+## 功能
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/` `/health` | 状态 / 健康检查 |
-| GET | `/v1/models` | 模型列表（需鉴权） |
-| POST | `/v1/chat/completions` | 透传到上游同名接口（支持流式 SSE） |
-| POST | `/v1/responses` | 透传到上游同名接口（支持流式 SSE） |
-| POST | `/v1/embeddings` `/v1/completions` | 透传 |
-
-鉴权：`Authorization: Bearer <API_KEYS 之一>` 或 `x-api-key: <API_KEYS 之一>`。
+- OpenAI 兼容接口：`GET /v1/models`、`POST /v1/chat/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/completions`（非流式和 SSE 流式都支持）
+- **按模型配置多个上游源**：每个模型下可以加多个厂家的源（名称、Base URL、API Key、可选模型映射、启用/停用、上下调整顺序）
+- **自动切换**：请求按顺序尝试源，某个源连接失败 / 超时 / 返回非 2xx / 返回 error JSON 时，自动切到下一个源；失败的源进入冷却期（60s 起，指数退避，最长 600s），冷却期内优先走其它源；全部源都在冷却时仍按顺序兜底尝试
+- 管理后台：浏览器打开 `/admin`，输入 `ADMIN_PASSWORD` 登录后可增删模型、增删改源、拖动顺序（↑/↓）、逐源测试、查看状态
+- 配置持久化：`<DATA_DIR>/config.json`（默认 `/data/config.json`）
 
 ## 环境变量
 
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `UPSTREAM_BASE_URL` | 是 | 上游 OpenAI 兼容地址，如 `https://arcabox.org/v1` |
-| `UPSTREAM_API_KEY` | 是 | 上游密钥 |
-| `API_KEYS` | 是 | 客户端可用密钥，逗号分隔 |
-| `MODELS` | 否 | 允许的模型，逗号分隔；留空 = 全部放行；填了就拒绝列表外的模型 |
-| `PORT` | 否 | 监听端口，默认 `8080` |
+| 变量 | 说明 |
+| --- | --- |
+| `PORT` | 监听端口，默认 `8080` |
+| `API_KEYS` | 允许调用 `/v1` 的客户端密钥，逗号分隔 |
+| `ADMIN_PASSWORD` | 管理后台 `/admin` 的登录密码 |
+| `DATA_DIR` | 数据目录，默认优先 `/data`，不可写则用 `./data` |
+| `UPSTREAM_BASE_URL` / `UPSTREAM_API_KEY` / `MODELS` | 仅**首次启动**（还没有 `config.json` 时）用于生成初始模型和默认源；之后以配置文件为准 |
+| `FAILOVER_COOLDOWN_SEC` | 源失败后的基础冷却秒数，默认 `60` |
+| `FAILOVER_MAX_COOLDOWN_SEC` | 冷却上限秒数，默认 `600` |
+| `UPSTREAM_TIMEOUT_MS` | 非流式请求超时毫秒，默认 `300000` |
+| `STREAM_TIMEOUT_MS` | 流式请求等待响应头的超时毫秒，默认 `120000` |
+
+## 管理后台 API（`/admin/api/*`，需 `x-admin-key: <ADMIN_PASSWORD>` 或登录 cookie）
+
+- `POST /admin/api/login` `{password}`
+- `GET  /admin/api/state`
+- `POST /admin/api/model/add` `{id}` / `model/update` `{id, enabled}` / `model/delete` `{id}`
+- `POST /admin/api/source/add` `{modelId, name, baseUrl, apiKey, model}`
+- `POST /admin/api/source/update` `{modelId, sourceId, name?, baseUrl?, apiKey?, model?, enabled?}`
+- `POST /admin/api/source/delete` `{modelId, sourceId}`
+- `POST /admin/api/source/move` `{modelId, sourceId, dir: "up" | "down"}`
+- `POST /admin/api/source/test` `{modelId, sourceId}`
 
 ## 本地运行
 
 ```bash
-UPSTREAM_BASE_URL=https://arcabox.org/v1 \
-UPSTREAM_API_KEY=sk-xxx \
-API_KEYS=sk-mine \
-MODELS=gpt-6.3-astra \
-PORT=8080 node server.js
+PORT=8080 API_KEYS=sk-test ADMIN_PASSWORD=admin \
+UPSTREAM_BASE_URL=https://arcabox.org/v1 UPSTREAM_API_KEY=sk-xxx MODELS=gpt-6.3-astra \
+node server.js
 ```
 
-## 客户端调用
-
-```bash
-curl https://<app>.go.altare.global/v1/chat/completions \
-  -H "Authorization: Bearer sk-mine" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-6.3-astra","messages":[{"role":"user","content":"你好"}]}'
-```
-
-OpenAI SDK：`base_url = https://<app>.go.altare.global/v1`，`api_key = sk-mine`。
-
-## 部署（Altare Docker 应用）
-
-- 镜像：`ghcr.io/ly194589/astra-relay:latest`（由 GitHub Actions 自动构建）
-- 端口：`8080`
-- 数据文件夹：不需要
-- 环境变量：见上
+镜像：`ghcr.io/ly194589/astra-relay:latest`（GitHub Actions 自动构建，linux/amd64）。

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>astra-relay 管理后台</title>
+<style>
+:root { --bg:#0b1020; --card:#141b2f; --line:#26304a; --text:#e6ebf5; --muted:#8b96ad; --accent:#4f8cff; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+* { box-sizing: border-box; }
+body { margin:0; font: 14px/1.55 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--line); background:#0e1428; position:sticky; top:0; z-index:5; }
+.brand { font-size:16px; font-weight:600; }
+main { max-width: 1200px; margin: 0 auto; padding: 22px; }
+.hidden { display:none !important; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+h2 { margin:0 0 10px; font-size:15px; }
+.muted { color:var(--muted); font-size:12.5px; margin:6px 0 0; }
+.row { display:flex; gap:8px; align-items:center; }
+input { flex:1; min-width:0; background:#0d1326; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:8px 10px; font-size:13.5px; outline:none; }
+input:focus { border-color:var(--accent); }
+button { background:#1c2742; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 11px; font-size:12.5px; cursor:pointer; white-space:nowrap; }
+button:hover { border-color:#3e4f7a; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+button.danger { color:#ff8a8a; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+.login { max-width:420px; margin:60px auto; }
+.err { color:#ff8a8a; font-size:12.5px; margin:8px 0 0; min-height:1em; }
+.stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+.stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 14px; font-size:13px; }
+.stat b { font-size:16px; margin-right:4px; }
+.model-card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:16px; }
+.model-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap; }
+.model-title { font-size:15px; font-weight:600; display:flex; align-items:center; gap:8px; word-break:break-all; flex-wrap:wrap; }
+.badge { font-size:11px; border-radius:999px; padding:1px 8px; border:1px solid var(--line); color:var(--muted); font-weight:400; }
+.badge.off { color:#9aa4b8; background:#1a2138; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); font-size:12.5px; vertical-align:middle; }
+th { color:var(--muted); font-weight:500; font-size:12px; }
+td.url { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ops { display:flex; gap:6px; flex-wrap:wrap; }
+.st { font-weight:600; }
+.st.ok { color:var(--ok); }
+.st.cool { color:var(--warn); }
+.st.bad { color:var(--bad); }
+.st.off, .st.idle { color:var(--muted); }
+.add-source { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.add-source input { flex:1 1 150px; }
+.add-source input[name=baseUrl] { flex:2 1 240px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">⚡ astra-relay 管理后台</div>
+  <div class="row">
+    <button id="btnRefresh">刷新</button>
+    <button id="btnLogout" class="hidden">退出</button>
+  </div>
+</header>
+<main>
+  <section id="loginCard" class="card login">
+    <h2>管理员登录</h2>
+    <div class="row"><input id="pwInput" type="password" placeholder="管理员密码（ADMIN_PASSWORD）" autocomplete="current-password" /></div>
+    <p id="loginErr" class="err"></p>
+    <button id="btnLogin" class="primary">进入后台</button>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div class="card">
+      <h2>新增模型</h2>
+      <div class="row">
+        <input id="newModel" placeholder="模型名，如 gpt-6.3-astra" />
+        <button id="btnAddModel" class="primary">＋ 新增模型</button>
+      </div>
+      <p class="muted">这里的模型名就是客户端（OpenAI 兼容接口）里填的 model。新增后在模型卡片里添加多个厂家源：请求按列表顺序尝试，失败（超时 / 非 2xx / 上游报错）自动切换下一个源，失败的源进入冷却。</p>
+    </div>
+    <div id="models"></div>
+  </section>
+</main>
+<script>
+const $ = (s, el) => (el || document).querySelector(s);
+let key = sessionStorage.getItem('astra_admin_key') || '';
+let state = null;
+let pollTimer = null;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function api(path, body) {
+  const opt = { method: body === undefined ? 'GET' : 'POST', headers: {} };
+  if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  if (key) opt.headers['x-admin-key'] = key;
+  const r = await fetch('/admin/api/' + path, opt);
+  let j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (r.status === 401) { const e = new Error('401'); e.unauthorized = true; throw e; }
+  if (!r.ok) throw new Error((j && j.error && j.error.message) || ('HTTP ' + r.status));
+  return j;
+}
+
+function statusInfo(src) {
+  if (!src.enabled) return ['已停用', 'off'];
+  const st = src.state || {};
+  if (st.cooldownRemainMs > 0) return ['冷却中 ' + Math.ceil(st.cooldownRemainMs / 1000) + 's', 'cool'];
+  if (st.failures > 0) return ['异常', 'bad'];
+  if (st.lastOkAt) return ['正常', 'ok'];
+  return ['待用', 'idle'];
+}
+
+function countStats() {
+  const models = (state && state.models) || [];
+  let srcTotal = 0, okN = 0, coolN = 0;
+  for (const m of models) {
+    for (const s of m.sources) {
+      srcTotal++;
+      const st = s.state || {};
+      if (s.enabled) {
+        if (st.cooldownRemainMs > 0) coolN++;
+        else if (!st.failures) okN++;
+      }
+    }
+  }
+  return { models: models.length, srcTotal, okN, coolN };
+}
+
+function statsHtml() {
+  const c = countStats();
+  return '<div class="stat"><b>' + c.models + '</b>模型</div>'
+    + '<div class="stat"><b>' + c.srcTotal + '</b>源</div>'
+    + '<div class="stat"><b>' + c.okN + '</b>正常</div>'
+    + '<div class="stat"><b>' + c.coolN + '</b>冷却中</div>';
+}
+
+function render() {
+  if (!state) return;
+  $('#stats').innerHTML = statsHtml();
+  const models = state.models || [];
+  if (!models.length) {
+    $('#models').innerHTML = '<div class="card"><p class="muted">还没有模型，先在上面新增一个吧。</p></div>';
+    return;
+  }
+  $('#models').innerHTML = models.map((m) => {
+    const rows = m.sources.map((s, i) => {
+      const si = statusInfo(s);
+      const tip = esc((s.state && s.state.lastError) || '');
+      return '<tr data-src="' + esc(s.id) + '">'
+        + '<td>' + (i + 1) + '</td>'
+        + '<td>' + esc(s.name) + (s.enabled ? '' : ' <span class="badge off">已停用</span>') + '</td>'
+        + '<td class="url" title="' + esc(s.baseUrl) + '">' + esc(s.baseUrl) + '</td>'
+        + '<td>' + esc(s.model || '—') + '</td>'
+        + '<td>' + esc(s.apiKeyMask || '—') + '</td>'
+        + '<td><span class="st ' + si[1] + '" title="' + tip + '">' + si[0] + '</span></td>'
+        + '<td><div class="ops">'
+        + '<button data-act="test" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '">测试</button>'
+        + '<button data-act="up" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>'
+        + '<button data-act="down" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '"' + (i === m.sources.length - 1 ? ' disabled' : '') + '>↓</button>'
+        + '<button data-act="edit" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '">编辑</button>'
+        + '<button data-act="toggleSrc" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '">' + (s.enabled ? '停用' : '启用') + '</button>'
+        + '<button data-act="delSrc" class="danger" data-m="' + esc(m.id) + '" data-s="' + esc(s.id) + '">删除</button>'
+        + '</div></td></tr>';
+    }).join('');
+    return '<div class="model-card">'
+      + '<div class="model-head">'
+      + '<div class="model-title">' + esc(m.id) + (m.enabled ? '' : ' <span class="badge off">模型已停用</span>') + ' <span class="badge">' + m.sources.length + ' 个源</span></div>'
+      + '<div class="ops">'
+      + '<button data-act="toggleModel" data-m="' + esc(m.id) + '">' + (m.enabled ? '停用模型' : '启用模型') + '</button>'
+      + '<button data-act="delModel" class="danger" data-m="' + esc(m.id) + '">删除模型</button>'
+      + '</div></div>'
+      + (m.sources.length
+          ? '<table><thead><tr><th>#</th><th>名称</th><th>Base URL</th><th>模型映射</th><th>Key</th><th>状态</th><th>操作（按顺序尝试，失败自动切换下一个）</th></tr></thead><tbody>' + rows + '</tbody></table>'
+          : '<p class="muted">这个模型还没有源，在下面添加一个厂家源。</p>')
+      + '<form class="add-source" data-m="' + esc(m.id) + '">'
+      + '<input name="name" placeholder="名称（如 方舟 / 备用站）" />'
+      + '<input name="baseUrl" placeholder="Base URL（如 https://api.xxx.com/v1）" />'
+      + '<input name="apiKey" placeholder="API Key" />'
+      + '<input name="model" placeholder="模型映射（可选，留空同名）" />'
+      + '<button type="submit" class="primary">＋ 添加源</button>'
+      + '</form></div>';
+  }).join('');
+}
+
+function updateBadges() {
+  if (!state) return;
+  $('#stats').innerHTML = statsHtml();
+  for (const m of state.models) {
+    for (const s of m.sources) {
+      const cell = document.querySelector('[data-src="' + s.id + '"] .st');
+      if (!cell) continue;
+      const si = statusInfo(s);
+      cell.textContent = si[0];
+      cell.className = 'st ' + si[1];
+      cell.title = (s.state && s.state.lastError) || '';
+    }
+  }
+}
+
+function showLogin(msg) {
+  $('#loginCard').classList.remove('hidden');
+  $('#app').classList.add('hidden');
+  $('#btnLogout').classList.add('hidden');
+  $('#loginErr').textContent = msg || '';
+}
+
+async function boot() {
+  try {
+    state = await api('state');
+    $('#loginCard').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    $('#btnLogout').classList.remove('hidden');
+    render();
+    if (!pollTimer) pollTimer = setInterval(poll, 5000);
+  } catch (e) {
+    if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin(''); }
+    else showLogin(e.message);
+  }
+}
+
+async function poll() {
+  if (!key) return;
+  try { state = await api('state'); updateBadges(); }
+  catch (e) { if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin('登录已失效，请重新输入密码'); } }
+}
+
+$('#btnLogin').addEventListener('click', async () => {
+  const pw = $('#pwInput').value.trim();
+  if (!pw) { $('#loginErr').textContent = '请输入密码'; return; }
+  try {
+    const r = await fetch('/admin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+    if (!r.ok) { $('#loginErr').textContent = '密码不正确'; return; }
+    key = pw;
+    sessionStorage.setItem('astra_admin_key', key);
+    $('#loginErr').textContent = '';
+    await boot();
+  } catch (e) { $('#loginErr').textContent = e.message; }
+});
+$('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogin').click(); });
+$('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; showLogin(''); });
+$('#btnRefresh').addEventListener('click', () => { if (key) boot(); });
+$('#btnAddModel').addEventListener('click', addModel);
+$('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
+
+async function addModel() {
+  const id = $('#newModel').value.trim();
+  if (!id) return;
+  try {
+    state = await api('model/add', { id });
+    $('#newModel').value = '';
+    render();
+  } catch (e) { alert(e.message); if (e.unauthorized) showLogin('登录已失效，请重新输入密码'); }
+}
+
+$('#models').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  if (!form.classList.contains('add-source')) return;
+  const modelId = form.dataset.m;
+  const fd = new FormData(form);
+  try {
+    state = await api('source/add', { modelId, name: fd.get('name'), baseUrl: fd.get('baseUrl'), apiKey: fd.get('apiKey'), model: fd.get('model') });
+    render();
+  } catch (e) { alert(e.message); if (e.unauthorized) showLogin('登录已失效，请重新输入密码'); }
+});
+
+$('#models').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const modelId = btn.dataset.m;
+  const sid = btn.dataset.s;
+  const model = (state.models || []).find((x) => x.id === modelId);
+  if (!model) return;
+  const src = model.sources.find((x) => x.id === sid);
+  try {
+    if (act === 'toggleModel') {
+      state = await api('model/update', { id: modelId, enabled: !model.enabled });
+    } else if (act === 'delModel') {
+      if (!confirm('确定删除模型「' + modelId + '」及其全部源？')) return;
+      state = await api('model/delete', { id: modelId });
+    } else if (act === 'test') {
+      btn.disabled = true; btn.textContent = '测试中…';
+      const r = await api('source/test', { modelId, sourceId: sid });
+      if (r.state) state = r.state;
+      render();
+      alert((r.ok ? '✅ ' : '❌ ') + (r.detail || '') + '（' + r.ms + 'ms）');
+      return;
+    } else if (act === 'up') {
+      state = await api('source/move', { modelId, sourceId: sid, dir: 'up' });
+    } else if (act === 'down') {
+      state = await api('source/move', { modelId, sourceId: sid, dir: 'down' });
+    } else if (act === 'edit') {
+      const name = prompt('名称', src.name); if (name === null) return;
+      const baseUrl = prompt('Base URL', src.baseUrl); if (baseUrl === null) return;
+      const apiKey = prompt('API Key（留空表示不修改）', ''); if (apiKey === null) return;
+      const modelMap = prompt('模型映射（留空=同名）', src.model || ''); if (modelMap === null) return;
+      state = await api('source/update', { modelId, sourceId: sid, name, baseUrl, apiKey, model: modelMap });
+    } else if (act === 'toggleSrc') {
+      state = await api('source/update', { modelId, sourceId: sid, enabled: !src.enabled });
+    } else if (act === 'delSrc') {
+      if (!confirm('确定删除源「' + src.name + '」？')) return;
+      state = await api('source/delete', { modelId, sourceId: sid });
+    }
+    render();
+  } catch (e) {
+    if (e.unauthorized) showLogin('登录已失效，请重新输入密码');
+    else alert(e.message);
+    if (act === 'test') render();
+  }
+});
+
+if (key) boot(); else showLogin('');
+</script>
+</body>
+</html>
