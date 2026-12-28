@@ -46,11 +46,30 @@ td.url { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:n
 .add-source { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
 .add-source input { flex:1 1 150px; }
 .add-source input[name=baseUrl] { flex:2 1 240px; }
+.tabs { display:flex; gap:6px; }
+.tab.active { background:#1b2c52; border-color:var(--accent); color:#fff; font-weight:600; }
+.kv { width:100%; border-collapse:collapse; }
+.kv td { padding:8px; border-bottom:1px solid var(--line); font-size:13px; vertical-align:middle; }
+.kv td.k { width:150px; color:var(--muted); white-space:nowrap; }
+.kv tr:last-child td { border-bottom:none; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace; }
+code.val { background:#0d1326; border:1px solid var(--line); border-radius:6px; padding:2px 7px; font-size:12.5px; word-break:break-all; }
+.keyrow { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.keyrow code.val { flex:1 1 320px; }
+.snippet { border:1px solid var(--line); border-radius:10px; margin-top:12px; overflow:hidden; background:#0d1326; }
+.snippet-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px 7px 12px; border-bottom:1px solid var(--line); background:#111a30; font-size:12.5px; color:var(--muted); }
+.snippet pre { margin:0; padding:11px 13px; overflow-x:auto; font-size:12.5px; line-height:1.55; color:#d7e0f2; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace; white-space:pre; }
+.doc-list { margin:8px 0 0; padding-left:20px; color:#c7d0e3; font-size:13px; }
+.doc-list li { margin:5px 0; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">⚡ astra-relay 管理后台</div>
+  <nav class="tabs hidden" id="tabs">
+    <button class="tab active" data-tab="models">模型管理</button>
+    <button class="tab" data-tab="docs">接入文档</button>
+  </nav>
   <div class="row">
     <button id="btnRefresh">刷新</button>
     <button id="btnLogout" class="hidden">退出</button>
@@ -65,16 +84,19 @@ td.url { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:n
   </section>
 
   <section id="app" class="hidden">
-    <div class="stats" id="stats"></div>
-    <div class="card">
-      <h2>新增模型</h2>
-      <div class="row">
-        <input id="newModel" placeholder="模型名，如 gpt-6.3-astra" />
-        <button id="btnAddModel" class="primary">＋ 新增模型</button>
+    <div id="panelModels">
+      <div class="stats" id="stats"></div>
+      <div class="card">
+        <h2>新增模型</h2>
+        <div class="row">
+          <input id="newModel" placeholder="模型名，如 gpt-6.3-astra" />
+          <button id="btnAddModel" class="primary">＋ 新增模型</button>
+        </div>
+        <p class="muted">这里的模型名就是客户端（OpenAI 兼容接口）里填的 model。新增后在模型卡片里添加多个厂家源：请求按列表顺序尝试，失败（超时 / 非 2xx / 上游报错）自动切换下一个源，失败的源进入冷却。</p>
       </div>
-      <p class="muted">这里的模型名就是客户端（OpenAI 兼容接口）里填的 model。新增后在模型卡片里添加多个厂家源：请求按列表顺序尝试，失败（超时 / 非 2xx / 上游报错）自动切换下一个源，失败的源进入冷却。</p>
+      <div id="models"></div>
     </div>
-    <div id="models"></div>
+    <div id="panelDocs" class="hidden"></div>
   </section>
 </main>
 <script>
@@ -82,6 +104,9 @@ const $ = (s, el) => (el || document).querySelector(s);
 let key = sessionStorage.getItem('astra_admin_key') || '';
 let state = null;
 let pollTimer = null;
+let currentTab = 'models';
+let copyMap = {};
+let copySeq = 0;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -135,6 +160,7 @@ function statsHtml() {
 function render() {
   if (!state) return;
   $('#stats').innerHTML = statsHtml();
+  renderDocs();
   const models = state.models || [];
   if (!models.length) {
     $('#models').innerHTML = '<div class="card"><p class="muted">还没有模型，先在上面新增一个吧。</p></div>';
@@ -198,15 +224,186 @@ function updateBadges() {
 function showLogin(msg) {
   $('#loginCard').classList.remove('hidden');
   $('#app').classList.add('hidden');
+  $('#tabs').classList.add('hidden');
   $('#btnLogout').classList.add('hidden');
   $('#loginErr').textContent = msg || '';
 }
+
+// ---------------------------------------------------------------- 接入文档
+function copyBtn(text, label) {
+  const id = 'c' + (++copySeq);
+  copyMap[id] = String(text == null ? '' : text);
+  return '<button data-copy="' + id + '">' + esc(label || '复制') + '</button>';
+}
+
+function snippet(title, code) {
+  return '<div class="snippet"><div class="snippet-head"><span>' + esc(title) + '</span>' + copyBtn(code) + '</div><pre>' + esc(code) + '</pre></div>';
+}
+
+function docsHtml() {
+  const origin = location.origin;
+  const base = origin + '/v1';
+  const models = ((state && state.models) || []).filter((m) => m.enabled !== false);
+  const keys = (state && state.clientKeys) || [];
+  const sampleModel = (models[0] && models[0].id) || 'gpt-6.3-astra';
+  const sampleKey = keys[0] || '<你的客户端 API Key>';
+  let h = '';
+
+  h += '<div class="stats">'
+    + '<div class="stat"><b>' + models.length + '</b>可用模型</div>'
+    + '<div class="stat"><b>' + keys.length + '</b>客户端 Key</div>'
+    + '<div class="stat">Base URL：<code class="mono">' + esc(base) + '</code></div>'
+    + '</div>';
+
+  // 接入信息
+  h += '<div class="card"><h2>接入信息</h2><table class="kv"><tbody>';
+  h += '<tr><td class="k">接口地址 Base URL</td><td><div class="keyrow"><code class="val">' + esc(base) + '</code>' + copyBtn(base, '复制地址') + '</div></td></tr>';
+  if (keys.length) {
+    keys.forEach((k, i) => {
+      h += '<tr><td class="k">' + (i === 0 ? '客户端 API Key' : '') + '</td><td><div class="keyrow"><code class="val">' + esc(k) + '</code>' + copyBtn(k, '复制 Key') + '</div></td></tr>';
+    });
+  } else {
+    h += '<tr><td class="k">客户端 API Key</td><td><span class="muted">未配置，请在环境变量 API_KEYS 或配置文件 clientKeys 中添加。</span></td></tr>';
+  }
+  h += '<tr><td class="k">鉴权方式</td><td><code class="val">Authorization: Bearer &lt;API Key&gt;</code>（也支持 <code class="val">x-api-key</code> 请求头）</td></tr>';
+  h += '<tr><td class="k">兼容协议</td><td>OpenAI 兼容接口，支持流式（SSE）透传；任何可以修改 Base URL 的 OpenAI SDK / 客户端都能接入</td></tr>';
+  h += '</tbody></table></div>';
+
+  // 接口列表
+  h += '<div class="card"><h2>接口列表</h2><table><thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead><tbody>'
+    + '<tr><td>GET</td><td><code class="mono">' + esc(base) + '/models</code></td><td>列出当前已启用的模型（需鉴权）</td></tr>'
+    + '<tr><td>POST</td><td><code class="mono">' + esc(base) + '/chat/completions</code></td><td>对话补全，支持 stream: true</td></tr>'
+    + '<tr><td>POST</td><td><code class="mono">' + esc(base) + '/responses</code></td><td>Responses API，支持 stream: true（Codex CLI 用这个）</td></tr>'
+    + '<tr><td>POST</td><td><code class="mono">' + esc(base) + '/embeddings</code></td><td>文本向量</td></tr>'
+    + '<tr><td>POST</td><td><code class="mono">' + esc(base) + '/completions</code></td><td>旧版文本补全</td></tr>'
+    + '<tr><td>GET</td><td><code class="mono">' + esc(origin) + '/health</code></td><td>健康检查（无需鉴权）</td></tr>'
+    + '</tbody></table></div>';
+
+  // 可用模型
+  h += '<div class="card"><h2>可用模型（' + models.length + '）</h2>';
+  if (!models.length) {
+    h += '<p class="muted">还没有启用的模型，先去「模型管理」里新增。</p>';
+  } else {
+    h += '<table><thead><tr><th>模型名（model 参数）</th><th>启用源（按尝试顺序）</th><th>操作</th></tr></thead><tbody>';
+    for (const m of models) {
+      const srcs = m.sources.filter((s) => s.enabled !== false);
+      h += '<tr><td><code class="val">' + esc(m.id) + '</code></td>'
+        + '<td>' + (srcs.length ? srcs.map((s) => esc(s.name || s.id)).join(' → ') : '<span class="muted">无可用源</span>') + '</td>'
+        + '<td>' + copyBtn(m.id, '复制模型名') + '</td></tr>';
+    }
+    h += '</tbody></table>';
+  }
+  h += '</div>';
+
+  // 调用示例
+  const checkCurl = `curl ${base}/models -H "Authorization: Bearer ${sampleKey}"`;
+  const chatCurl = `curl ${base}/chat/completions \\
+  -H "Authorization: Bearer ${sampleKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${sampleModel}","messages":[{"role":"user","content":"你好"}],"stream":true}'`;
+  const respCurl = `curl ${base}/responses \\
+  -H "Authorization: Bearer ${sampleKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${sampleModel}","input":"你好","stream":true}'`;
+  const pyCode = `from openai import OpenAI
+
+client = OpenAI(base_url="${base}", api_key="${sampleKey}")
+resp = client.chat.completions.create(
+    model="${sampleModel}",
+    messages=[{"role": "user", "content": "你好"}],
+    stream=True,
+)
+for chunk in resp:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)`;
+  const jsCode = `import OpenAI from "openai";
+
+const client = new OpenAI({ baseURL: "${base}", apiKey: "${sampleKey}" });
+const stream = await client.chat.completions.create({
+  model: "${sampleModel}",
+  messages: [{ role: "user", content: "你好" }],
+  stream: true,
+});
+for await (const chunk of stream) {
+  process.stdout.write(chunk.choices[0]?.delta?.content || "");
+}`;
+  const codexToml = `model_provider = "astra-relay"
+model = "${sampleModel}"
+
+[model_providers.astra-relay]
+name = "astra-relay"
+base_url = "${base}"
+wire_api = "responses"
+experimental_bearer_token = "${sampleKey}"`;
+
+  h += '<div class="card"><h2>调用示例</h2>'
+    + '<p class="muted">示例里的模型和 Key 取自当前后台第一个可用模型 / 第一个客户端 Key，可按需替换。</p>'
+    + snippet('检查连通性 / 模型列表（curl）', checkCurl)
+    + snippet('Chat Completions 流式（curl）', chatCurl)
+    + snippet('Responses API 流式（curl）', respCurl)
+    + snippet('Python（openai SDK）', pyCode)
+    + snippet('Node.js（openai SDK）', jsCode)
+    + snippet('Codex CLI（~/.codex/config.toml）', codexToml)
+    + '</div>';
+
+  // 故障切换说明
+  h += '<div class="card"><h2>多源故障切换与注意事项</h2><ul class="doc-list">'
+    + '<li>每个模型下可以挂多个厂家源，请求按列表顺序尝试；某个源连接失败、超时、非 2xx 或返回 error 时，自动切到下一个源，客户端无感知。</li>'
+    + '<li>失败的源进入冷却：默认 60 秒起，连续失败按指数退避（最长 600 秒）；冷却中的源排到队尾兜底，冷却过期后自动恢复尝试。</li>'
+    + '<li>HTTP 400 / 413 / 415 / 422 是请求本身有问题，原样返回不切换（上游返回 chat_completions_disabled / endpoint_disabled 时例外，视为该源不支持当前接口，继续切下一个源）。</li>'
+    + '<li>所有源都失败时返回 502，error.message 里会汇总每个源的失败原因。</li>'
+    + '<li>注意网关超时：反向代理约 120 秒收不到响应头就会断开。推理慢的模型建议加 "stream": true，并把客户端超时设够；非流式长思考请求可能被网关切断。</li>'
+    + '<li>模型停用后不再出现在 /v1/models 里，调用会返回 404（model_not_found）。</li>'
+    + '</ul></div>';
+  return h;
+}
+
+function renderDocs() {
+  copyMap = {};
+  const el = $('#panelDocs');
+  if (el) el.innerHTML = docsHtml();
+}
+
+function switchTab(tab) {
+  currentTab = tab === 'docs' ? 'docs' : 'models';
+  document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === currentTab));
+  $('#panelModels').classList.toggle('hidden', currentTab !== 'models');
+  $('#panelDocs').classList.toggle('hidden', currentTab !== 'docs');
+  if (currentTab === 'docs') renderDocs();
+}
+
+$('#tabs').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button[data-tab]');
+  if (b) switchTab(b.dataset.tab);
+});
+
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-copy]');
+  if (!btn) return;
+  const text = copyMap[btn.dataset.copy] || '';
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; }
+  } catch (e) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (e) {}
+  }
+  const old = btn.textContent;
+  btn.textContent = ok ? '已复制' : '复制失败';
+  setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1200);
+});
 
 async function boot() {
   try {
     state = await api('state');
     $('#loginCard').classList.add('hidden');
     $('#app').classList.remove('hidden');
+    $('#tabs').classList.remove('hidden');
     $('#btnLogout').classList.remove('hidden');
     render();
     if (!pollTimer) pollTimer = setInterval(poll, 5000);
@@ -235,7 +432,7 @@ $('#btnLogin').addEventListener('click', async () => {
   } catch (e) { $('#loginErr').textContent = e.message; }
 });
 $('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogin').click(); });
-$('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; showLogin(''); });
+$('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; switchTab('models'); showLogin(''); });
 $('#btnRefresh').addEventListener('click', () => { if (key) boot(); });
 $('#btnAddModel').addEventListener('click', addModel);
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });

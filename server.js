@@ -252,6 +252,7 @@ function adminState() {
   return {
     ok: true,
     dataDir: DATA_DIR,
+    clientKeys: clientKeys(),
     models: config.models.map((m) => ({
       id: m.id,
       enabled: m.enabled !== false,
