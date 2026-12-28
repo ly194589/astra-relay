@@ -478,6 +478,14 @@ async function trySource(source, ctx) {
     }
     const url = joinUpstreamUrl(source.baseUrl, pathname, search);
     const headers = { 'content-type': 'application/json', accept: req.headers.accept || '*/*' };
+    // 透传客户端的身份类请求头：星驰等站会校验 User-Agent / originator 是否为官方交互式客户端
+    for (const h of ['user-agent', 'originator', 'openai-beta', 'session_id', 'session-id', 'conversation_id', 'chatgpt-account-id']) {
+      const v = req.headers[h];
+      if (typeof v === 'string' && v) headers[h] = v;
+    }
+    for (const [k, v] of Object.entries(req.headers)) {
+      if ((k.startsWith('x-codex-') || k.startsWith('x-stainless-')) && typeof v === 'string' && v) headers[k] = v;
+    }
     if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
 
     const r = await fetch(url, { method: 'POST', headers, body: bodyToSend, signal: ac.signal });
@@ -485,6 +493,17 @@ async function trySource(source, ctx) {
     // 客户端自身错误：原样透传，不切换、也不记失败
     if ([400, 413, 415, 422].includes(r.status)) {
       const text = await r.text();
+      // 例外：上游明确回复「该接口已停用」说明是这个源不支持当前接口，继续切下一个源
+      let endpointDisabled = false;
+      try {
+        const j = JSON.parse(text);
+        const code = j && j.error && j.error.code;
+        if (code === 'chat_completions_disabled' || code === 'endpoint_disabled') endpointDisabled = true;
+      } catch {}
+      if (endpointDisabled) {
+        clearTimeout(timer);
+        return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+      }
       const ct = r.headers.get('content-type') || 'application/json; charset=utf-8';
       if (!res.headersSent) {
         res.writeHead(r.status, { 'content-type': ct, ...CORS });
