@@ -199,6 +199,177 @@ function saveConfig() {
   fs.renameSync(tmp, CONFIG_FILE);
 }
 
+// ---------------------------------------------------------------- 流量/连通率统计（持久化到 DATA_DIR/stats.json）
+
+const STATS_FILE = path.join(DATA_DIR, 'stats.json');
+const RECENT_WINDOW_MS = 5 * 60 * 1000;
+const srcStats = new Map();
+let statsSaveTimer = null;
+
+function emptyStats() {
+  return { attempts: 0, ok: 0, fail: 0, tokensIn: 0, tokensOut: 0, tokensTotal: 0, totalMs: 0, lastUsedAt: 0, lastOkAt: 0, lastFailAt: 0, inflight: 0, recent: [] };
+}
+
+function statGet(id) {
+  let s = srcStats.get(id);
+  if (!s) { s = emptyStats(); srcStats.set(id, s); }
+  return s;
+}
+
+function loadStats() {
+  try {
+    const j = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+    const validIds = new Set(config.models.flatMap((m) => (m.sources || []).map((s) => s.id)));
+    const sources = j && j.sources && typeof j.sources === 'object' ? j.sources : {};
+    for (const [id, raw] of Object.entries(sources)) {
+      if (!validIds.has(id) || !raw || typeof raw !== 'object') continue;
+      const s = emptyStats();
+      for (const k of ['attempts', 'ok', 'fail', 'tokensIn', 'tokensOut', 'tokensTotal', 'totalMs', 'lastUsedAt', 'lastOkAt', 'lastFailAt']) {
+        s[k] = Math.max(0, Number(raw[k]) || 0);
+      }
+      // 启动时不可能有正在进行的请求
+      s.inflight = 0;
+      s.recent = Array.isArray(raw.recent) ? raw.recent.filter((e) => Array.isArray(e) && e.length >= 2).slice(-200).map((e) => [Number(e[0]) || 0, e[1] ? 1 : 0]) : [];
+      srcStats.set(id, s);
+    }
+  } catch {}
+}
+
+function saveStatsSoon() {
+  if (statsSaveTimer) return;
+  statsSaveTimer = setTimeout(() => {
+    statsSaveTimer = null;
+    try {
+      const sources = {};
+      for (const [id, s] of srcStats) {
+        sources[id] = { ...s, inflight: 0 };
+      }
+      const tmp = STATS_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), sources }));
+      fs.renameSync(tmp, STATS_FILE);
+    } catch {}
+  }, 800);
+  if (statsSaveTimer && typeof statsSaveTimer.unref === 'function') statsSaveTimer.unref();
+}
+
+loadStats();
+
+function statIncInflight(id, delta) {
+  const s = statGet(id);
+  s.inflight = Math.max(0, (s.inflight || 0) + delta);
+}
+
+function statRecord(id, ok, ms, usage) {
+  const s = statGet(id);
+  const now = Date.now();
+  s.attempts = (s.attempts || 0) + 1;
+  if (ok) s.ok = (s.ok || 0) + 1;
+  else s.fail = (s.fail || 0) + 1;
+  if (typeof ms === 'number' && ms >= 0) s.totalMs = (s.totalMs || 0) + ms;
+  s.lastUsedAt = now;
+  if (ok) s.lastOkAt = now; else s.lastFailAt = now;
+  if (usage && typeof usage === 'object') {
+    const tin = Math.max(0, Number(usage.prompt) || 0);
+    const tout = Math.max(0, Number(usage.completion) || 0);
+    const ttot = Math.max(0, Number(usage.total) || (tin + tout));
+    s.tokensIn = (s.tokensIn || 0) + tin;
+    s.tokensOut = (s.tokensOut || 0) + tout;
+    s.tokensTotal = (s.tokensTotal || 0) + ttot;
+  }
+  if (!Array.isArray(s.recent)) s.recent = [];
+  s.recent.push([now, ok ? 1 : 0]);
+  if (s.recent.length > 200) s.recent.splice(0, s.recent.length - 200);
+  saveStatsSoon();
+}
+
+function usageFromObj(u) {
+  if (!u || typeof u !== 'object') return null;
+  const input = Number(u.prompt_tokens != null ? u.prompt_tokens : (u.input_tokens != null ? u.input_tokens : 0)) || 0;
+  const output = Number(u.completion_tokens != null ? u.completion_tokens : (u.output_tokens != null ? u.output_tokens : 0)) || 0;
+  const total = Number(u.total_tokens != null ? u.total_tokens : (input + output)) || 0;
+  if (!input && !output && !total) return null;
+  return { prompt: input, completion: output, total: total || input + output };
+}
+
+function usageFromText(text) {
+  if (!text) return null;
+  if (typeof text === 'object') return usageFromObj(text);
+  const raw = String(text);
+  try {
+    const j = JSON.parse(raw);
+    const u = usageFromObj(j && (j.usage || (j.response && j.response.usage)));
+    if (u) return u;
+  } catch {}
+  let found = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('data:')) continue;
+    const d = t.slice(5).trim();
+    if (!d || d === '[DONE]') continue;
+    try {
+      const j = JSON.parse(d);
+      if (j && j.usage) { const u = usageFromObj(j.usage); if (u) found = u; }
+      if (j && j.response && j.response.usage) { const u = usageFromObj(j.response.usage); if (u) found = u; }
+    } catch {}
+  }
+  return found;
+}
+
+function statsOutForSource(id) {
+  const st = srcStats.get(id);
+  const now = Date.now();
+  if (!st) {
+    return { attempts: 0, ok: 0, fail: 0, rate: null, recentAttempts: 0, recentRate: null, tokens: { input: 0, output: 0, total: 0 }, avgMs: 0, inflight: 0, lastUsedAt: 0, lastOkAt: 0, lastFailAt: 0 };
+  }
+  let rTot = 0, rOk = 0;
+  for (const ev of st.recent || []) if (ev[0] >= now - RECENT_WINDOW_MS) { rTot++; if (ev[1]) rOk++; }
+  return {
+    attempts: st.attempts || 0,
+    ok: st.ok || 0,
+    fail: st.fail || 0,
+    rate: st.attempts ? (st.ok || 0) / st.attempts : null,
+    recentAttempts: rTot,
+    recentRate: rTot ? rOk / rTot : null,
+    tokens: { input: st.tokensIn || 0, output: st.tokensOut || 0, total: st.tokensTotal || 0 },
+    avgMs: st.attempts ? Math.round((st.totalMs || 0) / st.attempts) : 0,
+    inflight: st.inflight || 0,
+    lastUsedAt: st.lastUsedAt || 0,
+    lastOkAt: st.lastOkAt || 0,
+    lastFailAt: st.lastFailAt || 0,
+  };
+}
+
+function statsOutForModel(m) {
+  const now = Date.now();
+  let attempts = 0, ok = 0, fail = 0, tin = 0, tout = 0, ttot = 0, tms = 0, inflight = 0;
+  let lastUsedAt = 0, lastOkAt = 0, lastFailAt = 0, rTot = 0, rOk = 0;
+  for (const s of m.sources || []) {
+    const st = srcStats.get(s.id);
+    if (!st) continue;
+    attempts += st.attempts || 0;
+    ok += st.ok || 0;
+    fail += st.fail || 0;
+    tin += st.tokensIn || 0;
+    tout += st.tokensOut || 0;
+    ttot += st.tokensTotal || 0;
+    tms += st.totalMs || 0;
+    inflight += st.inflight || 0;
+    lastUsedAt = Math.max(lastUsedAt, st.lastUsedAt || 0);
+    lastOkAt = Math.max(lastOkAt, st.lastOkAt || 0);
+    lastFailAt = Math.max(lastFailAt, st.lastFailAt || 0);
+    for (const ev of st.recent || []) if (ev[0] >= now - RECENT_WINDOW_MS) { rTot++; if (ev[1]) rOk++; }
+  }
+  return {
+    attempts, ok, fail,
+    rate: attempts ? ok / attempts : null,
+    recentAttempts: rTot,
+    recentRate: rTot ? rOk / rTot : null,
+    tokens: { input: tin, output: tout, total: ttot },
+    avgMs: attempts ? Math.round(tms / attempts) : 0,
+    inflight, lastUsedAt, lastOkAt, lastFailAt,
+  };
+}
+
 function getAdminPassword() {
   return ENV_ADMIN_PASSWORD || config.adminPassword || '';
 }
@@ -318,6 +489,7 @@ function adminState() {
     models: config.models.map((m) => ({
       id: m.id,
       enabled: m.enabled !== false,
+      stats: statsOutForModel(m),
       sources: m.sources.map((s) => {
         const st = stGet(s.id);
         return {
@@ -335,6 +507,7 @@ function adminState() {
             lastFailAt: st.lastFailAt || 0,
             lastOkAt: st.lastOkAt || 0,
           },
+          stats: statsOutForSource(s.id),
         };
       }),
     })),
@@ -426,9 +599,10 @@ async function handleAdminApi(req, res, u) {
       const id = String(body.id || '');
       const i = config.models.findIndex((m) => m.id === id);
       if (i < 0) return sendJson(res, 404, { error: { message: '模型不存在' } });
-      for (const s of config.models[i].sources) srcState.delete(s.id);
+      for (const s of config.models[i].sources) { srcState.delete(s.id); srcStats.delete(s.id); }
       config.models.splice(i, 1);
       saveConfig();
+      saveStatsSoon();
       return sendJson(res, 200, adminState());
     }
 
@@ -474,7 +648,9 @@ async function handleAdminApi(req, res, u) {
       if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
       hit.model.sources.splice(hit.index, 1);
       srcState.delete(body.sourceId);
+      srcStats.delete(body.sourceId);
       saveConfig();
+      saveStatsSoon();
       return sendJson(res, 200, adminState());
     }
 
@@ -770,7 +946,7 @@ async function pipeResponsesStreamAsChatSSE(upstreamBody, res, fallbackModel) {
   writeChunk({}, finishReason, usage);
   res.write('data: [DONE]\n\n');
   res.end();
-  return { error: '' };
+  return { error: '', usage: usageFromObj(usage) };
 }
 
 // 只消费不上报：把 Responses 的 SSE 流聚合出最终的 response 对象（用于客户端要非流式 JSON 的场景）
@@ -846,29 +1022,31 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(out), ...CORS });
         res.end(out);
       }
-      return { done: true, ms: Date.now() - started, note: 'responses codex-header retry (buffered stream)' };
+      return { done: true, ms: Date.now() - started, note: 'responses codex-header retry (buffered stream)', usage: usageFromObj(col.response && col.response.usage) };
     }
     if (!res.headersSent) {
       res.writeHead(r.status, { 'content-type': r.headers.get('content-type'), 'cache-control': 'no-cache', 'x-accel-buffering': 'no', ...CORS });
       res.flushHeaders();
     }
+    let sseTail = '';
     try {
       if (r.body) {
         for await (const chunk of r.body) {
           if (res.writableEnded) break;
           res.write(chunk);
+          sseTail = (sseTail + chunk.toString('utf8')).slice(-65536);
         }
       }
     } catch {}
     try { res.end(); } catch {}
-    return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream' };
+    return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream', usage: usageFromText(sseTail) };
   }
   const text = await r.text();
   if (!res.headersSent) {
     res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), ...CORS });
     res.end(text);
   }
-  return { done: true, ms: Date.now() - started, note: 'responses codex-header retry' };
+  return { done: true, ms: Date.now() - started, note: 'responses codex-header retry', usage: usageFromText(text) };
 }
 
 async function trySourceViaResponses(source, ctx) {
@@ -894,9 +1072,9 @@ async function trySourceViaResponses(source, ctx) {
       const out = await pipeResponsesStreamAsChatSSE(r.body, res, payload.model);
       if (out.error) {
         if (!res.headersSent) return { fail: true, status: 502, error: `Responses 桥接失败: ${out.error}` };
-        return { done: true, streamed: true, ms: Date.now() - started, note: `responses bridge stream ended with error: ${out.error}` };
+        return { done: true, streamed: true, ms: Date.now() - started, note: `responses bridge stream ended with error: ${out.error}`, usage: out.usage };
       }
-      return { done: true, streamed: true, ms: Date.now() - started, note: 'responses bridge stream' };
+      return { done: true, streamed: true, ms: Date.now() - started, note: 'responses bridge stream', usage: out.usage };
     }
     // 客户端要的是非流式 chat.completion：聚合流里的 response.completed 再转回 JSON
     const col = await collectResponsesStream(r.body);
@@ -907,7 +1085,7 @@ async function trySourceViaResponses(source, ctx) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
       res.end(body);
     }
-    return { done: true, ms: Date.now() - started, note: 'responses bridge (buffered stream)' };
+    return { done: true, ms: Date.now() - started, note: 'responses bridge (buffered stream)', usage: usageFromObj(chat.usage) };
   }
 
   const text = await r.text();
@@ -921,7 +1099,7 @@ async function trySourceViaResponses(source, ctx) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
       res.end(body);
     }
-    return { done: true, ms: Date.now() - started, note: 'responses bridge (chat passthrough)' };
+    return { done: true, ms: Date.now() - started, note: 'responses bridge (chat passthrough)', usage: usageFromObj(resp.usage) };
   }
   const chat = responsesJsonToChat(resp, payload.model);
   if (!res.headersSent) {
@@ -947,7 +1125,7 @@ async function trySourceViaResponses(source, ctx) {
       res.end(body);
     }
   }
-  return { done: true, ms: Date.now() - started, note: 'responses bridge json' };
+  return { done: true, ms: Date.now() - started, note: 'responses bridge json', usage: usageFromObj(chat.usage) };
 }
 
 // 返回：{ done:true } 表示已经给客户端写完响应（成功或透传客户端错误）
@@ -1032,18 +1210,20 @@ async function trySource(source, ctx) {
           });
           res.flushHeaders();
         }
+        let sseTail = '';
         try {
           if (r.body) {
             for await (const chunk of r.body) {
               if (res.writableEnded) break;
               res.write(chunk);
+              sseTail = (sseTail + chunk.toString('utf8')).slice(-65536);
             }
           }
         } catch (e) {
           // 流已经开始，无法切换；直接收尾
         }
         try { res.end(); } catch {}
-        return { done: true, streamed: true, ms: Date.now() - started };
+        return { done: true, streamed: true, ms: Date.now() - started, usage: usageFromText(sseTail) };
       }
 
       // 普通 JSON 响应
@@ -1062,7 +1242,7 @@ async function trySource(source, ctx) {
         res.writeHead(r.status, { 'content-type': ctOut, 'content-length': Buffer.byteLength(text), ...CORS });
         res.end(text);
       }
-      return { done: true, ms: Date.now() - started };
+      return { done: true, ms: Date.now() - started, usage: usageFromText(text) };
     }
 
     // 其它非 2xx：记失败，换下一个源
@@ -1151,14 +1331,20 @@ async function handleProxy(req, res, u) {
       res.setHeader('x-astra-source', headerSafe(src.name || src.id));
     }
     let r = null;
-    for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
-      r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
-      if (r.done || r.clientClosed || !r.retryable || attempt >= SOURCE_RETRY_ATTEMPTS || res.headersSent) break;
-      console.log(`[astra-relay] retry ${m.id}/${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
-      await sleep(SOURCE_RETRY_DELAY_MS * attempt);
+    statIncInflight(src.id, 1);
+    try {
+      for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
+        r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
+        if (r.done || r.clientClosed || !r.retryable || attempt >= SOURCE_RETRY_ATTEMPTS || res.headersSent) break;
+        console.log(`[astra-relay] retry ${m.id}/${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
+        await sleep(SOURCE_RETRY_DELAY_MS * attempt);
+      }
+    } finally {
+      statIncInflight(src.id, -1);
     }
     if (r.done) {
       markSuccess(src.id);
+      statRecord(src.id, true, r.ms, r.usage);
       return { status: res.statusCode, note: `model=${isAuto ? 'auto->' + m.id : modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
     }
     if (r.clientClosed) {
@@ -1166,6 +1352,7 @@ async function handleProxy(req, res, u) {
     }
     last = r;
     markFailure(src.id, r.error);
+    statRecord(src.id, false, r.ms, null);
     errors.push(isAuto ? `[${m.id}/${src.name || src.id}] ${r.error}` : `[${src.name || src.id}] ${r.error}`);
     if (res.headersSent) break;
   }
