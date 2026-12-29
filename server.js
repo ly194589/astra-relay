@@ -43,6 +43,16 @@ const NONSTREAM_TIMEOUT_MS = Number(process.env.UPSTREAM_TIMEOUT_MS || 300000);
 const STREAM_TIMEOUT_MS = Number(process.env.STREAM_TIMEOUT_MS || 120000);
 const COOLDOWN_BASE_MS = Math.max(1000, Number(process.env.FAILOVER_COOLDOWN_SEC || 60) * 1000);
 const COOLDOWN_MAX_MS = Math.max(COOLDOWN_BASE_MS, Number(process.env.FAILOVER_MAX_COOLDOWN_SEC || 600) * 1000);
+// 单个源出现瞬时故障（503/502/429/「insufficient balance」等）时，先对同一个源快速重试几次，
+// 再判定该源失败并切换下一个源。多账号池型上游（如 arcabox）单次容易随机 503/403，重试能显著提高成功率。
+const SOURCE_RETRY_ATTEMPTS = Math.max(1, Number(process.env.SOURCE_RETRY_ATTEMPTS || 3));
+const SOURCE_RETRY_DELAY_MS = Math.max(0, Number(process.env.SOURCE_RETRY_DELAY_MS || 350));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function isRetryableUpstream(status, text) {
+  if ([429, 500, 502, 503, 504].includes(status)) return true;
+  return /insufficient balance|insufficient_balance|temporarily unavailable|service unavailable|rate limit|too many requests|overloaded|余额不足/i.test(String(text || ''));
+}
 
 const PROXY_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings', '/v1/completions']);
 
@@ -787,7 +797,7 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
   const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
   if (!(r.status >= 200 && r.status < 300)) {
     const text = await r.text().catch(() => '');
-    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: isRetryableUpstream(r.status, text) };
   }
   const ct = (r.headers.get('content-type') || '').toLowerCase();
   if (ct.includes('text/event-stream')) {
@@ -839,7 +849,7 @@ async function trySourceViaResponses(source, ctx) {
   const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(rp), signal: ac.signal });
   if (!(r.status >= 200 && r.status < 300)) {
     const text = await r.text().catch(() => '');
-    return { fail: true, status: r.status, error: `Responses 桥接 HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { fail: true, status: r.status, error: `Responses 桥接 HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: isRetryableUpstream(r.status, text) };
   }
   const ct = (r.headers.get('content-type') || '').toLowerCase();
   if (ct.includes('text/event-stream')) {
@@ -1008,7 +1018,7 @@ async function trySource(source, ctx) {
         if (j && j.error && !j.choices && !j.output && !j.data) isErrBody = true;
       } catch {}
       if (isErrBody) {
-        return { fail: true, status: r.status, error: `上游返回错误: ${text.replace(/\s+/g, ' ').slice(0, 200)}` };
+        return { fail: true, status: r.status, error: `上游返回错误: ${text.replace(/\s+/g, ' ').slice(0, 200)}`, retryable: isRetryableUpstream(r.status, text) };
       }
       if (!res.headersSent) {
         const ctOut = r.headers.get('content-type') || 'application/json; charset=utf-8';
@@ -1032,11 +1042,11 @@ async function trySource(source, ctx) {
       }
     }
     clearTimeout(timer);
-    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: isRetryableUpstream(r.status, text) };
   } catch (e) {
     if (clientClosed) return { clientClosed: true };
     const msg = timedOut ? `超时（${isStreamReq ? STREAM_TIMEOUT_MS : NONSTREAM_TIMEOUT_MS}ms 无响应）` : `连接失败: ${String((e && e.message) || e).slice(0, 200)}`;
-    return { fail: true, status: 0, error: msg };
+    return { fail: true, status: 0, error: msg, retryable: !timedOut };
   } finally {
     clearTimeout(timer);
     res.off('close', onClose);
@@ -1086,7 +1096,13 @@ async function handleProxy(req, res, u) {
   const errors = [];
   let last = null;
   for (const src of order) {
-    const r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
+    let r = null;
+    for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
+      r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
+      if (r.done || r.clientClosed || !r.retryable || attempt >= SOURCE_RETRY_ATTEMPTS || res.headersSent) break;
+      console.log(`[astra-relay] retry ${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
+      await sleep(SOURCE_RETRY_DELAY_MS * attempt);
+    }
     if (r.done) {
       markSuccess(src.id);
       return { status: res.statusCode, note: `model=${modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
