@@ -69,6 +69,13 @@ function listedModelIds() {
   return ids.length ? [AUTO_MODEL_ID, ...ids] : [];
 }
 
+function headerSafe(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return 'unknown';
+  if (/^[\x20-\x7e]+$/.test(s)) return s;
+  return encodeURIComponent(s);
+}
+
 function autoCandidates() {
   const now = Date.now();
   const ready = [];
@@ -1140,8 +1147,8 @@ async function handleProxy(req, res, u) {
     const baseSrc = cand.source;
     const src = isAuto ? { ...baseSrc, model: baseSrc.model || m.id } : baseSrc;
     if (!res.headersSent) {
-      res.setHeader('x-astra-model', m.id);
-      res.setHeader('x-astra-source', src.name || src.id);
+      res.setHeader('x-astra-model', headerSafe(m.id));
+      res.setHeader('x-astra-source', headerSafe(src.name || src.id));
     }
     let r = null;
     for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
