@@ -56,6 +56,35 @@ function isRetryableUpstream(status, text) {
 
 const PROXY_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings', '/v1/completions']);
 
+// 自动档：客户端把 model 填成 "auto" 时，不需要真的配置一个叫 auto 的模型，
+// 代理会按模型列表顺序（最强在前）逐个模型、逐个源尝试，一个全失败自动换下一个。
+const AUTO_MODEL_ID = 'auto';
+
+function enabledModels() {
+  return config.models.filter((m) => m.enabled !== false && m.id !== AUTO_MODEL_ID);
+}
+
+function listedModelIds() {
+  const ids = enabledModels().map((m) => m.id);
+  return ids.length ? [AUTO_MODEL_ID, ...ids] : [];
+}
+
+function autoCandidates() {
+  const now = Date.now();
+  const ready = [];
+  const cooling = [];
+  for (const m of enabledModels()) {
+    const sources = (m.sources || []).filter((s) => s.enabled !== false && s.baseUrl);
+    for (const s of pickAttemptOrder(sources)) {
+      const st = srcState.get(s.id);
+      const c = { model: m, source: s };
+      if (st && st.cooldownUntil > now) cooling.push(c);
+      else ready.push(c);
+    }
+  }
+  return [...ready, ...cooling];
+}
+
 // 星驰等站只放行「最新官方 Codex CLI」的 /v1/responses 请求（旧版本 UA 回 403 client_not_allowed，
 // 非流式回 400 upstream_error）。桥接/重试时统一用一套最新的 Codex CLI 身份头，并强制 stream:true。
 const CODEX_CLIENT_VERSION = '0.180.0';
@@ -75,6 +104,7 @@ const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'authorization, content-type, x-api-key, openai-beta',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-expose-headers': 'x-astra-model, x-astra-source',
 };
 
 function splitList(v) {
@@ -1066,59 +1096,80 @@ async function handleProxy(req, res, u) {
     return { status: 400 };
   }
   const modelId = String(payload.model);
-  const model = findModel(modelId);
-  if (!model) {
-    const ids = config.models.filter((m) => m.enabled !== false).map((m) => m.id);
-    sendJson(res, 404, {
-      error: {
-        message: `model "${modelId}" is not available on this relay (available: ${ids.join(', ') || 'none'})`,
-        type: 'invalid_request_error',
-        code: 'model_not_found',
-      },
-    });
-    return { status: 404 };
-  }
-  if (model.enabled === false) {
-    sendJson(res, 404, { error: { message: `model "${modelId}" is disabled on this relay`, type: 'invalid_request_error', code: 'model_not_found' } });
-    return { status: 404 };
-  }
-  const enabledSources = model.sources.filter((s) => s.enabled !== false);
-  if (!enabledSources.length) {
-    sendJson(res, 503, { error: { message: `model "${modelId}" 还没有配置可用的上游源`, type: 'api_error', code: 'no_upstream' } });
-    return { status: 503 };
-  }
-  if (!enabledSources.some((s) => s.baseUrl)) {
-    sendJson(res, 503, { error: { message: `model "${modelId}" 的上游源缺少 Base URL`, type: 'api_error', code: 'no_upstream' } });
-    return { status: 503 };
+  const isAuto = modelId === AUTO_MODEL_ID;
+  let candidates = [];
+  if (isAuto) {
+    candidates = autoCandidates();
+    if (!candidates.length) {
+      sendJson(res, 503, { error: { message: '自动档 auto 当前没有任何可用的模型/上游源', type: 'api_error', code: 'no_upstream' } });
+      return { status: 503 };
+    }
+  } else {
+    const model = findModel(modelId);
+    if (!model) {
+      const ids = listedModelIds();
+      sendJson(res, 404, {
+        error: {
+          message: `model "${modelId}" is not available on this relay (available: ${ids.join(', ') || 'none'})`,
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+        },
+      });
+      return { status: 404 };
+    }
+    if (model.enabled === false) {
+      sendJson(res, 404, { error: { message: `model "${modelId}" is disabled on this relay`, type: 'invalid_request_error', code: 'model_not_found' } });
+      return { status: 404 };
+    }
+    const enabledSources = model.sources.filter((s) => s.enabled !== false);
+    if (!enabledSources.length) {
+      sendJson(res, 503, { error: { message: `model "${modelId}" 还没有配置可用的上游源`, type: 'api_error', code: 'no_upstream' } });
+      return { status: 503 };
+    }
+    if (!enabledSources.some((s) => s.baseUrl)) {
+      sendJson(res, 503, { error: { message: `model "${modelId}" 的上游源缺少 Base URL`, type: 'api_error', code: 'no_upstream' } });
+      return { status: 503 };
+    }
+    candidates = pickAttemptOrder(enabledSources).map((source) => ({ model, source }));
   }
 
-  const order = pickAttemptOrder(enabledSources);
   const errors = [];
   let last = null;
-  for (const src of order) {
+  for (const cand of candidates) {
+    const m = cand.model;
+    const baseSrc = cand.source;
+    const src = isAuto ? { ...baseSrc, model: baseSrc.model || m.id } : baseSrc;
+    if (!res.headersSent) {
+      res.setHeader('x-astra-model', m.id);
+      res.setHeader('x-astra-source', src.name || src.id);
+    }
     let r = null;
     for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
       r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
       if (r.done || r.clientClosed || !r.retryable || attempt >= SOURCE_RETRY_ATTEMPTS || res.headersSent) break;
-      console.log(`[astra-relay] retry ${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
+      console.log(`[astra-relay] retry ${m.id}/${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
       await sleep(SOURCE_RETRY_DELAY_MS * attempt);
     }
     if (r.done) {
       markSuccess(src.id);
-      return { status: res.statusCode, note: `model=${modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
+      return { status: res.statusCode, note: `model=${isAuto ? 'auto->' + m.id : modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
     }
     if (r.clientClosed) {
-      return { status: 499, note: `model=${modelId} source=${src.name || src.id} client closed` };
+      return { status: 499, note: `model=${isAuto ? 'auto->' + m.id : modelId} source=${src.name || src.id} client closed` };
     }
     last = r;
     markFailure(src.id, r.error);
-    errors.push(`[${src.name || src.id}] ${r.error}`);
+    errors.push(isAuto ? `[${m.id}/${src.name || src.id}] ${r.error}` : `[${src.name || src.id}] ${r.error}`);
     if (res.headersSent) break;
   }
   const status = last && last.status >= 400 && last.status < 600 ? last.status : 502;
+  if (!res.headersSent) {
+    res.removeHeader('x-astra-model');
+    res.removeHeader('x-astra-source');
+  }
   sendJson(res, status, {
     error: {
-      message: `所有上游源均失败（${order.length} 个）：${errors.join('；')}`,
+      message: `${isAuto ? '自动档 auto：' : ''}所有上游源均失败（${candidates.length} 个）：${errors.join('；')}`,
       type: 'api_error',
       code: 'upstream_failed',
     },
@@ -1145,11 +1196,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/health')) {
       status = 200;
-      const enabled = config.models.filter((m) => m.enabled !== false);
+      const enabled = enabledModels();
       return sendJson(res, 200, {
         status: 'ok',
         service: 'astra-relay',
-        models: enabled.map((m) => m.id),
+        models: listedModelIds(),
         sources: enabled.reduce((n, m) => n + m.sources.filter((s) => s.enabled !== false).length, 0),
         admin: '/admin',
       });
@@ -1173,7 +1224,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
       }
       status = 200;
-      const ids = config.models.filter((m) => m.enabled !== false).map((m) => m.id);
+      const ids = listedModelIds();
       return sendJson(res, 200, {
         object: 'list',
         data: ids.map((id) => ({ id, object: 'model', created: 1735689600, owned_by: 'astra-relay' })),

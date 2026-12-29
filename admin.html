@@ -166,7 +166,8 @@ function render() {
     $('#models').innerHTML = '<div class="card"><p class="muted">还没有模型，先在上面新增一个吧。</p></div>';
     return;
   }
-  $('#models').innerHTML = models.map((m) => {
+  const autoCard = '<div class="card"><b>自动档 auto</b>：客户端 model 填 <code>auto</code>，会按下面模型从上到下的顺序（最强在前）逐个尝试，当前模型所有源都失败就自动换下一个模型，无需单独配置源。响应头 <code>x-astra-model</code> / <code>x-astra-source</code> 可查看实际命中的模型和源。</div>';
+  $('#models').innerHTML = autoCard + models.map((m) => {
     const rows = m.sources.map((s, i) => {
       const si = statusInfo(s);
       const tip = esc((s.state && s.state.lastError) || '');
@@ -250,7 +251,7 @@ function docsHtml() {
   let h = '';
 
   h += '<div class="stats">'
-    + '<div class="stat"><b>' + models.length + '</b>可用模型</div>'
+    + '<div class="stat"><b>' + (models.length ? models.length + 1 : 0) + '</b>可用模型</div>'
     + '<div class="stat"><b>' + keys.length + '</b>客户端 Key</div>'
     + '<div class="stat">Base URL：<code class="mono">' + esc(base) + '</code></div>'
     + '</div>';
@@ -280,11 +281,14 @@ function docsHtml() {
     + '</tbody></table></div>';
 
   // 可用模型
-  h += '<div class="card"><h2>可用模型（' + models.length + '）</h2>';
+  h += '<div class="card"><h2>可用模型（' + models.length + (models.length ? ' 个 + 自动档 auto' : '') + '）</h2>';
   if (!models.length) {
     h += '<p class="muted">还没有启用的模型，先去「模型管理」里新增。</p>';
   } else {
     h += '<table><thead><tr><th>模型名（model 参数）</th><th>启用源（按尝试顺序）</th><th>操作</th></tr></thead><tbody>';
+    h += '<tr><td><code class="val">auto</code> <span class="badge">自动档</span></td>'
+      + '<td>自动降级：按模型管理里的顺序从上到下（最强在前）逐个模型尝试，先试完当前模型的所有源，全失败再换下一个模型；最近失败的源进入冷却并排到靠后位置兜底</td>'
+      + '<td>' + copyBtn('auto', '复制模型名') + '</td></tr>';
     for (const m of models) {
       const srcs = m.sources.filter((s) => s.enabled !== false);
       h += '<tr><td><code class="val">' + esc(m.id) + '</code></td>'
@@ -348,6 +352,7 @@ experimental_bearer_token = "${sampleKey}"`;
   // 故障切换说明
   h += '<div class="card"><h2>多源故障切换与注意事项</h2><ul class="doc-list">'
     + '<li>每个模型下可以挂多个厂家源，请求按列表顺序尝试；某个源连接失败、超时、非 2xx 或返回 error 时，自动切到下一个源，客户端无感知。</li>'
+    + '<li>自动档 <code class="val">auto</code>：客户端 model 填 <code>auto</code>，代理会按模型管理里的顺序（最强在前，当前为 gpt-6.3-astra → gpt-6.2-sol → gpt-6.1-sol → 其余模型）逐个模型、逐个源尝试；一个模型所有源都失败就自动换下一个模型，直到有模型成功。响应头 <code class="val">x-astra-model</code> / <code class="val">x-astra-source</code> 会标明实际命中的模型和源。</li>'
     + '<li>失败的源进入冷却：默认 60 秒起，连续失败按指数退避（最长 600 秒）；冷却中的源排到队尾兜底，冷却过期后自动恢复尝试。</li>'
     + '<li>HTTP 400 / 413 / 415 / 422 是请求本身有问题，原样返回不切换（上游返回 chat_completions_disabled / endpoint_disabled 时例外，视为该源不支持当前接口，继续切下一个源）。</li>'
     + '<li>所有源都失败时返回 502，error.message 里会汇总每个源的失败原因。</li>'
