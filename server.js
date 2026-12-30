@@ -753,6 +753,25 @@ function joinUpstreamUrl(baseUrl, pathname, search) {
   return b + p + (search || '');
 }
 
+// 每个源可选的附加请求头（例如 GrexLabs 等 Cloudflare 站点要求 Origin/Referer）。
+const FORBIDDEN_SOURCE_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'upgrade', 'cookie', 'authorization']);
+function cleanSourceHeaders(obj) {
+  const out = {};
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+  for (const [rawKey, rawVal] of Object.entries(obj)) {
+    if (typeof rawVal !== 'string') continue;
+    const key = rawKey.trim().toLowerCase();
+    const val = rawVal.trim();
+    if (!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(key)) continue;
+    if (FORBIDDEN_SOURCE_HEADERS.has(key) || !val || /[\r\n]/.test(val)) continue;
+    out[key] = val;
+  }
+  return out;
+}
+function sourceHeaders(src) {
+  return cleanSourceHeaders(src && src.headers);
+}
+
 // ---------------------------------------------------------------- 管理后台 API
 
 function adminState() {
@@ -773,6 +792,7 @@ function adminState() {
           baseUrl: s.baseUrl || '',
           model: s.model || '',
           enabled: s.enabled !== false,
+          headers: sourceHeaders(s),
           apiKeyMask: maskKey(s.apiKey),
           hasApiKey: !!s.apiKey,
           state: {
@@ -805,8 +825,10 @@ async function testSource(src) {
   const t0 = Date.now();
   const url = joinUpstreamUrl(src.baseUrl, '/v1/models', '');
   try {
+    const headers = sourceHeaders(src);
+    if (src.apiKey) headers.authorization = `Bearer ${src.apiKey}`;
     const r = await fetch(url, {
-      headers: src.apiKey ? { authorization: `Bearer ${src.apiKey}` } : {},
+      headers,
       signal: AbortSignal.timeout(15000),
     });
     const raw = await r.text();
@@ -890,6 +912,9 @@ async function handleAdminApi(req, res, u) {
       if (!m) return sendJson(res, 404, { error: { message: '模型不存在' } });
       const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
       if (!/^https?:\/\//i.test(baseUrl)) return sendJson(res, 400, { error: { message: 'Base URL 必须以 http:// 或 https:// 开头' } });
+      if (body.headers !== undefined && body.headers !== null && (typeof body.headers !== 'object' || Array.isArray(body.headers))) {
+        return sendJson(res, 400, { error: { message: 'headers 必须是对象' } });
+      }
       const src = {
         id: newId(),
         name: String(body.name || '').trim() || hostLabel(baseUrl),
@@ -898,6 +923,8 @@ async function handleAdminApi(req, res, u) {
         model: String(body.model || '').trim(),
         enabled: true,
       };
+      const hdrs = cleanSourceHeaders(body.headers);
+      if (Object.keys(hdrs).length) src.headers = hdrs;
       m.sources.push(src);
       saveConfig();
       return sendJson(res, 200, adminState());
@@ -916,6 +943,14 @@ async function handleAdminApi(req, res, u) {
       }
       if (typeof body.apiKey === 'string' && body.apiKey.trim() !== '') { s.apiKey = body.apiKey.trim(); changed = true; }
       if (typeof body.model === 'string') { s.model = body.model.trim(); changed = true; }
+      if (body.headers !== undefined) {
+        if (body.headers !== null && (typeof body.headers !== 'object' || Array.isArray(body.headers))) {
+          return sendJson(res, 400, { error: { message: 'headers 必须是对象' } });
+        }
+        const hdrs = cleanSourceHeaders(body.headers);
+        if (Object.keys(hdrs).length) s.headers = hdrs; else delete s.headers;
+        changed = true;
+      }
       if (typeof body.enabled === 'boolean') s.enabled = body.enabled;
       if (changed) srcState.delete(s.id);
       saveConfig();
@@ -1359,7 +1394,7 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
   const body = { ...payload, stream: true };
   if (source.model && body.model !== source.model) body.model = source.model;
   const url = joinUpstreamUrl(source.baseUrl, '/v1/responses', '');
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders() };
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders(), ...sourceHeaders(source) };
   if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
   const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
   if (!(r.status >= 200 && r.status < 300)) {
@@ -1412,7 +1447,7 @@ async function trySourceViaResponses(source, ctx) {
   rp.stream = true;
   if (source.model) rp.model = source.model;
   const url = joinUpstreamUrl(source.baseUrl, '/v1/responses', '');
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders() };
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders(), ...sourceHeaders(source) };
   if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
 
   const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(rp), signal: ac.signal });
@@ -1511,6 +1546,7 @@ async function trySource(source, ctx) {
     for (const [k, v] of Object.entries(req.headers)) {
       if ((k.startsWith('x-codex-') || k.startsWith('x-stainless-')) && typeof v === 'string' && v) headers[k] = v;
     }
+    Object.assign(headers, sourceHeaders(source));
     if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
 
     const r = await fetch(url, { method: 'POST', headers, body: bodyToSend, signal: ac.signal });
