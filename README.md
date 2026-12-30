@@ -8,6 +8,8 @@
 - **按模型配置多个上游源**：每个模型下可以加多个厂家的源（名称、Base URL、API Key、可选模型映射、启用/停用、上下调整顺序）
 - **自动切换**：请求按顺序尝试源，某个源连接失败 / 超时 / 返回非 2xx / 返回 error JSON 时，自动切到下一个源；失败的源进入冷却期（60s 起，指数退避，最长 600s），冷却期内优先走其它源；全部源都在冷却时仍按顺序兜底尝试
 - 管理后台：浏览器打开 `/admin`，输入 `ADMIN_PASSWORD` 登录后可增删模型、增删改源、拖动顺序（↑/↓）、逐源测试、查看状态
+- **调用记录**：记录每次 `/v1` 请求的时间、状态、模型/源、Key 掩码、来源 IP、耗时、Token 和错误摘要（不保存对话内容和完整 Key），后台「调用记录」页支持按状态/关键词筛选、清空；持久化到 `<DATA_DIR>/calls.json`（最多保留 2000 条，可用 `CALL_LOG_MAX` 调整）
+- **防恶意调用**：按客户端 Key / 来源 IP 的每分钟限流 + 最大并发限制，支持封禁 IP / Key（立即返回 403 `blocked_ip` / `blocked_key`）并在后台一键解封；默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），后台修改立即生效并持久化到 `<DATA_DIR>/abuse.json`
 - 配置持久化：`<DATA_DIR>/config.json`（默认 `/data/config.json`）
 
 ## 环境变量
@@ -23,6 +25,7 @@
 | `FAILOVER_MAX_COOLDOWN_SEC` | 冷却上限秒数，默认 `600` |
 | `UPSTREAM_TIMEOUT_MS` | 非流式请求超时毫秒，默认 `300000` |
 | `STREAM_TIMEOUT_MS` | 流式请求等待响应头的超时毫秒，默认 `120000` |
+| `CALL_LOG_MAX` | 调用记录最多保留条数，默认 `2000`（范围 100–10000） |
 
 ## 管理后台 API（`/admin/api/*`，需 `x-admin-key: <ADMIN_PASSWORD>` 或登录 cookie）
 
@@ -34,6 +37,11 @@
 - `POST /admin/api/source/delete` `{modelId, sourceId}`
 - `POST /admin/api/source/move` `{modelId, sourceId, dir: "up" | "down"}`
 - `POST /admin/api/source/test` `{modelId, sourceId}`
+- `GET  /admin/api/calls?limit=200`：最近调用记录、近 24 小时汇总和防滥用配置/封禁名单
+- `POST /admin/api/calls/clear`：清空调用记录
+- `POST /admin/api/abuse/settings` `{enabled, perKeyRpm, perIpRpm, maxConcurrentPerKey, maxConcurrentPerIp}`：保存限流/并发设置（0 表示不限制）
+- `POST /admin/api/abuse/block-ip` `{ip, note?}` / `abuse/unblock-ip` `{ip}`
+- `POST /admin/api/abuse/block-key` `{key}` 或 `{keyHash, keyMask}` / `abuse/unblock-key` `{id}`
 
 ## 本地运行
 

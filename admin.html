@@ -76,6 +76,30 @@ code.val { background:#0d1326; border:1px solid var(--line); border-radius:6px; 
 .snippet pre { margin:0; padding:11px 13px; overflow-x:auto; font-size:12.5px; line-height:1.55; color:#d7e0f2; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace; white-space:pre; }
 .doc-list { margin:8px 0 0; padding-left:20px; color:#c7d0e3; font-size:13px; }
 .doc-list li { margin:5px 0; }
+select { background:#0d1326; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:8px 10px; font-size:13.5px; outline:none; }
+select:focus { border-color:var(--accent); }
+input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--accent); }
+.filter-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0 12px; }
+.filter-row input { flex:1 1 260px; }
+.filter-row select { flex:0 0 auto; }
+.abuse-grid { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:10px; }
+.abuse-grid label { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:12px; }
+.abuse-grid label.inline { flex-direction:row; align-items:center; gap:6px; color:var(--text); font-size:13px; padding-bottom:8px; }
+.abuse-grid input[type=number] { width:120px; flex:none; }
+.badge.st-ok { color:#86efac; border-color:#1f6f3f; background:#0f2a1c; }
+.badge.st-auth { color:#fca5a5; border-color:#7f1d1d; background:#2a1111; }
+.badge.st-warn { color:#fcd34d; border-color:#78520c; background:#2a200c; }
+.badge.st-bad { color:#fca5a5; border-color:#7f1d1d; background:#2a1111; }
+.badge.st-off { color:var(--muted); }
+.call-err { max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#fca5a5; }
+.call-oknote { color:var(--muted); }
+.call-table td { vertical-align:top; }
+.block-section { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; }
+.block-section h3 { margin:0 0 8px; font-size:13px; font-weight:600; }
+.block-list { display:flex; flex-direction:column; gap:6px; }
+.block-item { display:flex; align-items:center; justify-content:space-between; gap:8px; background:#0d1326; border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12.5px; }
+.block-item .meta { color:var(--muted); font-size:12px; }
+.mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; word-break:break-all; }
 </style>
 </head>
 <body>
@@ -84,6 +108,7 @@ code.val { background:#0d1326; border:1px solid var(--line); border-radius:6px; 
   <nav class="tabs hidden" id="tabs">
     <button class="tab active" data-tab="models">模型管理</button>
     <button class="tab" data-tab="stats">连通率</button>
+    <button class="tab" data-tab="calls">调用记录</button>
     <button class="tab" data-tab="docs">接入文档</button>
   </nav>
   <div class="row">
@@ -116,6 +141,52 @@ code.val { background:#0d1326; border:1px solid var(--line); border-radius:6px; 
       <div id="overview"></div>
       <div id="statsDetail"></div>
     </div>
+    <div id="panelCalls" class="hidden">
+      <div class="stats" id="callStats"></div>
+      <div class="card">
+        <h2>调用记录 <span class="muted" style="display:inline;font-weight:400">（实时刷新 · 只记录请求元数据，不保存对话内容或完整 Key）</span></h2>
+        <div class="filter-row">
+          <select id="callStatusFilter">
+            <option value="all">全部状态</option>
+            <option value="ok">成功（2xx）</option>
+            <option value="auth">未授权（401）</option>
+            <option value="rate">限流（429）</option>
+            <option value="blocked">封禁（403）</option>
+            <option value="fail">失败（非 2xx）</option>
+          </select>
+          <input id="callSearch" placeholder="搜索 IP / Key / 模型 / 源 / 路径 / 错误 / 请求 ID" />
+          <button id="btnReloadCalls">刷新</button>
+          <button id="btnClearCalls" class="danger">清空记录</button>
+        </div>
+        <div class="tbl-wrap" id="callsTable"><p class="muted">加载中…</p></div>
+        <p class="muted" id="callsFoot"></p>
+      </div>
+      <div class="card">
+        <h2>防恶意调用（限流与封禁）</h2>
+        <p class="muted">限流按客户端 Key 和来源 IP 分别统计（固定 60 秒窗口），同时限制并发中的代理请求数。设为 0 表示不限制该项；封禁立即生效，封禁 IP 会拒绝该 IP 的所有 /v1 请求，封禁 Key 会拒绝使用该 Key 的请求。修改后无需重启。</p>
+        <div class="abuse-grid">
+          <label class="inline"><input type="checkbox" id="abuseEnabled" /> 启用限流</label>
+          <label>每 Key 每分钟请求数<input type="number" id="perKeyRpm" min="0" max="100000" step="1" /></label>
+          <label>每 IP 每分钟请求数<input type="number" id="perIpRpm" min="0" max="100000" step="1" /></label>
+          <label>每 Key 最大并发<input type="number" id="maxConcurrentPerKey" min="0" max="10000" step="1" /></label>
+          <label>每 IP 最大并发<input type="number" id="maxConcurrentPerIp" min="0" max="10000" step="1" /></label>
+          <button id="btnSaveAbuse" class="primary">保存限流设置</button>
+        </div>
+        <div class="block-section">
+          <h3>封禁 IP</h3>
+          <div class="row" style="margin-bottom:10px">
+            <input id="blockIpInput" placeholder="手动输入要封禁的 IP（支持 IPv4 / IPv6）" />
+            <button id="btnBlockIp" class="danger">封禁 IP</button>
+          </div>
+          <div id="blockedIps" class="block-list"></div>
+        </div>
+        <div class="block-section">
+          <h3>封禁 Key</h3>
+          <div id="blockedKeys" class="block-list"></div>
+          <p class="muted">封禁 Key 可在上方调用记录里点「封禁 Key」；服务端只保存 Key 的 SHA-256 指纹和掩码，不保存完整 Key。</p>
+        </div>
+      </div>
+    </div>
     <div id="panelDocs" class="hidden"></div>
   </section>
 </main>
@@ -127,6 +198,9 @@ let pollTimer = null;
 let currentTab = 'models';
 let copyMap = {};
 let copySeq = 0;
+let callsData = null;
+let abuseFormDirty = false;
+let callsLoading = false;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -489,6 +563,7 @@ experimental_bearer_token = "${sampleKey}"`;
     + '<li>注意网关超时：反向代理约 120 秒收不到响应头就会断开。推理慢的模型建议加 "stream": true，并把客户端超时设够；非流式长思考请求可能被网关切断。</li>'
     + '<li>模型停用后不再出现在 /v1/models 里，调用会返回 404（model_not_found）。</li>'
     + '<li>后台「连通率」页面实时显示每个模型和源的连通率（成功 / 上游尝试次数）、Token 消耗、平均耗时与运行状态；正在处理请求的模型/源会亮起「运行中」，统计数据保存在 data/stats.json，重启或重新部署后仍保留。</li>'
+    + '<li>后台「调用记录」页面记录每次 /v1 请求的时间、状态、模型/源、Key 掩码、IP、耗时和 Token，不保存对话内容和完整 Key；支持按状态或关键词筛选，可直接对单条记录封禁 IP / Key。页面下方可配置每 Key / 每 IP 的每分钟限流、最大并发和封禁名单，默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），修改立即生效，记录保存在 data/calls.json、防滥用配置保存在 data/abuse.json。</li>'
     + '</ul></div>';
   return h;
 }
@@ -499,14 +574,189 @@ function renderDocs() {
   if (el) el.innerHTML = docsHtml();
 }
 
+// ---------------------------------------------------------------- 调用记录与防恶意调用
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtTs(ts) {
+  if (!ts) return '—';
+  const d = new Date(Number(ts));
+  return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+}
+function fmtDur(ms) {
+  ms = Number(ms) || 0;
+  if (ms >= 60000) return (ms / 60000).toFixed(1) + 'm';
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + 's';
+  return ms + 'ms';
+}
+function callStatusBadge(r) {
+  const st = Number(r.status) || 0;
+  let cls = 'st-off';
+  if (st >= 200 && st < 300) cls = 'st-ok';
+  else if (st === 401) cls = 'st-auth';
+  else if (st === 429) cls = 'st-warn';
+  else if (st === 403) cls = 'st-bad';
+  else if (st >= 400) cls = 'st-bad';
+  return '<span class="badge ' + cls + '">' + esc(String(st || '—')) + '</span>';
+}
+function callsSummaryHtml() {
+  if (!callsData) return '<div class="stat"><b>—</b>加载中…</div>';
+  const s = callsData.summary || {};
+  const rate = s.successRate24h == null ? '—' : Math.round(Number(s.successRate24h) * 100) + '%';
+  return '<div class="stat"><b>' + Number(s.recorded || 0) + '</b>保留记录</div>'
+    + '<div class="stat"><b>' + Number(s.last24h || 0) + '</b>近 24h 调用</div>'
+    + '<div class="stat"><b>' + rate + '</b>近 24h 成功率</div>'
+    + '<div class="stat"><b style="color:var(--bad)">' + Number(s.authFail24h || 0) + '</b>近 24h 未授权(401)</div>'
+    + '<div class="stat"><b style="color:var(--warn)">' + Number(s.rateLimited24h || 0) + '</b>近 24h 限流(429)</div>'
+    + '<div class="stat"><b style="color:var(--bad)">' + Number(s.blocked24h || 0) + '</b>近 24h 封禁(403)</div>'
+    + '<div class="stat"><b>' + Number(s.uniqueIps24h || 0) + '</b>近 24h 独立 IP</div>'
+    + '<div class="stat"><b>' + Number(s.uniqueKeys24h || 0) + '</b>近 24h 独立 Key</div>';
+}
+function filteredCalls() {
+  const list = (callsData && callsData.calls) || [];
+  const st = ($('#callStatusFilter') && $('#callStatusFilter').value) || 'all';
+  const q = (($('#callSearch') && $('#callSearch').value) || '').trim().toLowerCase();
+  return list.filter((r) => {
+    const code = Number(r.status) || 0;
+    if (st === 'ok' && !(code >= 200 && code < 300)) return false;
+    if (st === 'auth' && code !== 401) return false;
+    if (st === 'rate' && !(code === 429 || r.rateLimited)) return false;
+    if (st === 'blocked' && !(code === 403 || r.blocked)) return false;
+    if (st === 'fail' && code >= 200 && code < 300) return false;
+    if (q) {
+      const hay = [r.id, r.ip, r.keyMask, r.keyHash, r.model, r.resolvedModel, r.source, r.path, r.error, r.ua, r.status].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+function renderCallsTable() {
+  const el = $('#callsTable');
+  if (!el) return;
+  const list = filteredCalls();
+  const total = (callsData && callsData.calls) ? callsData.calls.length : 0;
+  if (!list.length) {
+    el.innerHTML = '<p class="muted">' + (total ? '没有符合筛选条件的记录' : '暂无调用记录') + '</p>';
+  } else {
+    let h = '<table class="call-table"><thead><tr><th>时间</th><th>状态</th><th>模型 / 路径</th><th>源</th><th>Key / IP</th><th>耗时</th><th>Token</th><th>详情</th><th>操作</th></tr></thead><tbody>';
+    for (const r of list) {
+      const modelText = r.model ? (r.resolvedModel && r.resolvedModel !== r.model ? r.model + ' → ' + r.resolvedModel : r.model) : (r.path || '—');
+      const tk = r.tokens && Number(r.tokens.total) > 0 ? fmtTok(r.tokens.total) : '—';
+      const tkTitle = r.tokens ? ('入 ' + Number(r.tokens.input || 0) + ' / 出 ' + Number(r.tokens.output || 0)) : '';
+      let detail = '';
+      if (r.error) detail = '<div class="call-err" title="' + esc(r.error) + '">' + esc(r.error) + '</div>';
+      else detail = '<span class="call-oknote">' + esc(r.path || '') + (r.stream ? ' · 流式' : '') + '</span>';
+      if (Number(r.attempts) > 0) detail += '<div class="muted" style="margin:0">尝试 ' + Number(r.attempts) + ' 个源</div>';
+      let ops = '';
+      if (r.ip) ops += '<button data-call-act="blockIp" data-ip="' + esc(r.ip) + '">封禁 IP</button>';
+      if (r.keyHash) ops += '<button data-call-act="blockKey" class="danger" data-hash="' + esc(r.keyHash) + '" data-mask="' + esc(r.keyMask || '') + '">封禁 Key</button>';
+      const rowTitle = '请求 ID：' + (r.id || '') + (r.ua ? ' · UA：' + r.ua : '') + (r.keyHash ? ' · Key 指纹：' + r.keyHash : '');
+      h += '<tr title="' + esc(rowTitle) + '">'
+        + '<td style="white-space:nowrap">' + esc(fmtTs(r.ts)) + '</td>'
+        + '<td>' + callStatusBadge(r) + '</td>'
+        + '<td><code class="mono-sm">' + esc(modelText) + '</code>' + (r.stream && r.model ? ' <span class="badge">流式</span>' : '') + '</td>'
+        + '<td>' + esc(r.source || '—') + '</td>'
+        + '<td><div class="mono-sm">' + esc(r.keyMask || '无 Key') + '</div><div class="muted" style="margin:0">' + esc(r.ip || '—') + '</div></td>'
+        + '<td style="white-space:nowrap">' + esc(fmtDur(r.ms)) + '</td>'
+        + '<td title="' + esc(tkTitle) + '">' + esc(tk) + '</td>'
+        + '<td>' + detail + '</td>'
+        + '<td><div class="ops">' + (ops || '<span class="muted" style="margin:0">—</span>') + '</div></td>'
+        + '</tr>';
+    }
+    h += '</tbody></table>';
+    el.innerHTML = h;
+  }
+  const foot = $('#callsFoot');
+  if (foot) {
+    const max = (callsData && callsData.summary && callsData.summary.max) || 2000;
+    foot.textContent = '显示 ' + list.length + ' / ' + total + ' 条，最多保留 ' + max + ' 条；未授权、限流、封禁的请求也会记录。列表只包含请求元数据，不包含对话内容和完整 Key。';
+  }
+}
+function renderBlockLists() {
+  const ab = (callsData && callsData.abuse) || {};
+  const ips = ab.blockedIps || [];
+  const keys = ab.blockedKeys || [];
+  const ipsEl = $('#blockedIps');
+  const keysEl = $('#blockedKeys');
+  if (ipsEl) {
+    ipsEl.innerHTML = ips.length ? ips.map((x) =>
+      '<div class="block-item"><div><span class="mono-sm">' + esc(x.ip) + '</span>'
+      + (x.note ? ' <span class="meta">' + esc(x.note) + '</span>' : '')
+      + (x.createdAt ? ' <span class="meta">· ' + esc(fmtTs(x.createdAt)) + '</span>' : '')
+      + '</div><button data-abuse-act="unblockIp" data-ip="' + esc(x.ip) + '">解封</button></div>'
+    ).join('') : '<p class="muted">暂无封禁 IP</p>';
+  }
+  if (keysEl) {
+    keysEl.innerHTML = keys.length ? keys.map((x) =>
+      '<div class="block-item"><div><span class="mono-sm">' + esc(x.mask || '—') + '</span>'
+      + (x.note ? ' <span class="meta">' + esc(x.note) + '</span>' : '')
+      + (x.createdAt ? ' <span class="meta">· ' + esc(fmtTs(x.createdAt)) + '</span>' : '')
+      + '</div><button data-abuse-act="unblockKey" data-id="' + esc(x.id) + '">解封</button></div>'
+    ).join('') : '<p class="muted">暂无封禁 Key</p>';
+  }
+}
+function fillAbuseForm(force) {
+  if (!callsData || !callsData.abuse) return;
+  if (abuseFormDirty && !force) return;
+  const s = callsData.abuse.settings || {};
+  const enabledEl = $('#abuseEnabled');
+  if (enabledEl) enabledEl.checked = s.enabled !== false;
+  const map = { perKeyRpm: 300, perIpRpm: 600, maxConcurrentPerKey: 16, maxConcurrentPerIp: 32 };
+  for (const id of Object.keys(map)) {
+    const el = $('#' + id);
+    if (el) el.value = s[id] == null ? map[id] : s[id];
+  }
+  abuseFormDirty = false;
+}
+function applyCallsPayload(data, forceForm) {
+  if (!data || !data.ok) return;
+  callsData = data;
+  const statsEl = $('#callStats');
+  if (statsEl) statsEl.innerHTML = callsSummaryHtml();
+  renderCallsTable();
+  renderBlockLists();
+  fillAbuseForm(!!forceForm);
+}
+async function loadCalls(forceForm) {
+  if (!key || callsLoading) return;
+  callsLoading = true;
+  try {
+    const data = await api('calls?limit=300');
+    applyCallsPayload(data, forceForm);
+  } catch (e) {
+    if (e.unauthorized) {
+      key = '';
+      sessionStorage.removeItem('astra_admin_key');
+      showLogin('登录已失效，请重新输入密码');
+    } else if (!forceForm) {
+      const el = $('#callsTable');
+      if (el) el.innerHTML = '<p class="err">加载失败：' + esc(e.message) + '</p>';
+    }
+  } finally {
+    callsLoading = false;
+  }
+}
+function handleCallError(e) {
+  if (e.unauthorized) {
+    key = '';
+    sessionStorage.removeItem('astra_admin_key');
+    showLogin('登录已失效，请重新输入密码');
+  } else {
+    alert(e.message);
+  }
+}
+
 function switchTab(tab) {
-  currentTab = tab === 'docs' || tab === 'stats' ? tab : 'models';
+  currentTab = tab === 'docs' || tab === 'stats' || tab === 'calls' ? tab : 'models';
   document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === currentTab));
   $('#panelModels').classList.toggle('hidden', currentTab !== 'models');
   $('#panelStats').classList.toggle('hidden', currentTab !== 'stats');
+  $('#panelCalls').classList.toggle('hidden', currentTab !== 'calls');
   $('#panelDocs').classList.toggle('hidden', currentTab !== 'docs');
   if (currentTab === 'docs') renderDocs();
   if (currentTab === 'stats') renderStats();
+  if (currentTab === 'calls') {
+    if (callsData) applyCallsPayload(callsData, false);
+    loadCalls(!callsData);
+  }
 }
 
 $('#tabs').addEventListener('click', (ev) => {
@@ -553,9 +803,99 @@ async function boot() {
 
 async function poll() {
   if (!key) return;
-  try { state = await api('state'); updateBadges(); }
+  try {
+    state = await api('state');
+    updateBadges();
+    if (currentTab === 'calls') loadCalls(false);
+  }
   catch (e) { if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin('登录已失效，请重新输入密码'); } }
 }
+
+$('#callStatusFilter').addEventListener('change', renderCallsTable);
+$('#callSearch').addEventListener('input', renderCallsTable);
+
+$('#btnReloadCalls').addEventListener('click', () => loadCalls(true));
+
+$('#btnClearCalls').addEventListener('click', async () => {
+  if (!confirm('确定清空当前全部调用记录？此操作不可恢复（不影响模型配置）。')) return;
+  try {
+    const data = await api('calls/clear', {});
+    applyCallsPayload(data, false);
+  } catch (e) { handleCallError(e); }
+});
+
+$('#callsTable').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-call-act]');
+  if (!btn) return;
+  const act = btn.dataset.callAct;
+  if (act === 'blockIp') {
+    const ip = btn.dataset.ip || '';
+    if (!confirm('确定封禁 IP「' + ip + '」？\n封禁后该 IP 的所有 /v1 请求都会返回 403（blocked_ip），可在本页下方解封。')) return;
+    btn.disabled = true;
+    try {
+      const data = await api('abuse/block-ip', { ip });
+      applyCallsPayload(data, false);
+    } catch (e) { handleCallError(e); btn.disabled = false; }
+  } else if (act === 'blockKey') {
+    const mask = btn.dataset.mask || btn.dataset.hash || '';
+    if (!confirm('确定封禁 Key「' + mask + '」？\n封禁后使用该 Key 的所有请求都会返回 403（blocked_key），可在本页下方解封。')) return;
+    btn.disabled = true;
+    try {
+      const data = await api('abuse/block-key', { keyHash: btn.dataset.hash, keyMask: btn.dataset.mask || '' });
+      applyCallsPayload(data, false);
+    } catch (e) { handleCallError(e); btn.disabled = false; }
+  }
+});
+
+async function handleAbuseListClick(ev) {
+  const btn = ev.target.closest('button[data-abuse-act]');
+  if (!btn) return;
+  const act = btn.dataset.abuseAct;
+  try {
+    let data;
+    if (act === 'unblockIp') data = await api('abuse/unblock-ip', { ip: btn.dataset.ip });
+    else if (act === 'unblockKey') data = await api('abuse/unblock-key', { id: btn.dataset.id });
+    if (data) applyCallsPayload(data, false);
+  } catch (e) { handleCallError(e); }
+}
+$('#blockedIps').addEventListener('click', handleAbuseListClick);
+$('#blockedKeys').addEventListener('click', handleAbuseListClick);
+
+$('#btnBlockIp').addEventListener('click', async () => {
+  const ip = ($('#blockIpInput').value || '').trim();
+  if (!ip) { alert('请输入要封禁的 IP'); return; }
+  try {
+    const data = await api('abuse/block-ip', { ip });
+    $('#blockIpInput').value = '';
+    applyCallsPayload(data, false);
+  } catch (e) { handleCallError(e); }
+});
+
+$('#btnSaveAbuse').addEventListener('click', async () => {
+  const payload = {
+    enabled: !!$('#abuseEnabled').checked,
+    perKeyRpm: Number($('#perKeyRpm').value),
+    perIpRpm: Number($('#perIpRpm').value),
+    maxConcurrentPerKey: Number($('#maxConcurrentPerKey').value),
+    maxConcurrentPerIp: Number($('#maxConcurrentPerIp').value),
+  };
+  for (const k of Object.keys(payload)) {
+    if (typeof payload[k] === 'number' && (!Number.isFinite(payload[k]) || payload[k] < 0)) {
+      alert('限流数值必须是大于等于 0 的数字');
+      return;
+    }
+  }
+  try {
+    const data = await api('abuse/settings', payload);
+    abuseFormDirty = false;
+    applyCallsPayload(data, true);
+    alert('限流设置已保存，立即生效');
+  } catch (e) { handleCallError(e); }
+});
+
+document.querySelectorAll('#panelCalls .abuse-grid input').forEach((el) => {
+  el.addEventListener('input', () => { abuseFormDirty = true; });
+});
 
 $('#btnLogin').addEventListener('click', async () => {
   const pw = $('#pwInput').value.trim();
@@ -571,7 +911,7 @@ $('#btnLogin').addEventListener('click', async () => {
 });
 $('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogin').click(); });
 $('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; switchTab('models'); showLogin(''); });
-$('#btnRefresh').addEventListener('click', () => { if (key) boot(); });
+$('#btnRefresh').addEventListener('click', () => { if (key) { boot(); if (currentTab === 'calls') loadCalls(true); } });
 $('#btnAddModel').addEventListener('click', addModel);
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
 

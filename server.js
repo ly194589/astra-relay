@@ -370,6 +370,281 @@ function statsOutForModel(m) {
   };
 }
 
+// ---------------------------------------------------------------- 调用记录与防恶意调用
+
+const CALLS_FILE = path.join(DATA_DIR, 'calls.json');
+const ABUSE_FILE = path.join(DATA_DIR, 'abuse.json');
+const CALL_LOG_MAX = Math.min(10000, Math.max(100, Number(process.env.CALL_LOG_MAX || 2000) || 2000));
+const RATE_WINDOW_MS = 60 * 1000;
+const DEFAULT_ABUSE_SETTINGS = { enabled: true, perKeyRpm: 300, perIpRpm: 600, maxConcurrentPerKey: 16, maxConcurrentPerIp: 32 };
+
+const callLog = [];
+let callSeq = 0;
+let callsSaveTimer = null;
+
+function clampInt(v, def, min, max) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+function safeReadJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function loadCallLog() {
+  const j = safeReadJson(CALLS_FILE);
+  const arr = Array.isArray(j) ? j : (j && Array.isArray(j.calls) ? j.calls : []);
+  for (const r of arr) {
+    if (!r || typeof r !== 'object') continue;
+    callLog.push(r);
+  }
+  if (callLog.length > CALL_LOG_MAX) callLog.splice(0, callLog.length - CALL_LOG_MAX);
+}
+loadCallLog();
+
+function saveCallLogSoon() {
+  if (callsSaveTimer) return;
+  callsSaveTimer = setTimeout(() => {
+    callsSaveTimer = null;
+    try {
+      const tmp = CALLS_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), calls: callLog }));
+      fs.renameSync(tmp, CALLS_FILE);
+    } catch (e) { console.error('[astra-relay] 写调用记录失败:', e.message); }
+  }, 800);
+  if (callsSaveTimer && typeof callsSaveTimer.unref === 'function') callsSaveTimer.unref();
+}
+
+function addCallRecord(rec) {
+  const status = Number(rec.status) || 0;
+  const tokens = rec.tokens && typeof rec.tokens === 'object' ? {
+    input: Math.max(0, Number(rec.tokens.input != null ? rec.tokens.input : rec.tokens.prompt) || 0),
+    output: Math.max(0, Number(rec.tokens.output != null ? rec.tokens.output : rec.tokens.completion) || 0),
+    total: Math.max(0, Number(rec.tokens.total) || 0),
+  } : null;
+  if (tokens && !tokens.total) tokens.total = tokens.input + tokens.output;
+  const item = {
+    id: 'c_' + Date.now().toString(36) + '_' + (++callSeq).toString(36),
+    ts: Number(rec.ts) || Date.now(),
+    method: String(rec.method || ''),
+    path: String(rec.path || '').slice(0, 160),
+    status,
+    ok: status >= 200 && status < 300,
+    ms: Math.max(0, Number(rec.ms) || 0),
+    auth: !!rec.auth,
+    ip: String(rec.ip || '').slice(0, 64),
+    ua: String(rec.ua || '').slice(0, 180),
+    keyMask: String(rec.keyMask || ''),
+    keyHash: String(rec.keyHash || ''),
+    model: String(rec.model || '').slice(0, 200),
+    resolvedModel: String(rec.resolvedModel || '').slice(0, 200),
+    source: String(rec.source || '').slice(0, 200),
+    stream: !!rec.stream,
+    tokens,
+    attempts: Math.max(0, Number(rec.attempts) || 0),
+    error: String(rec.error || '').slice(0, 300),
+    blocked: !!rec.blocked,
+    rateLimited: !!rec.rateLimited,
+  };
+  callLog.push(item);
+  if (callLog.length > CALL_LOG_MAX) callLog.splice(0, callLog.length - CALL_LOG_MAX);
+  saveCallLogSoon();
+}
+
+const abuse = { settings: { ...DEFAULT_ABUSE_SETTINGS }, blockedIps: [], blockedKeys: [] };
+
+function loadAbuse() {
+  const j = safeReadJson(ABUSE_FILE);
+  if (!j || typeof j !== 'object') return;
+  const s = j.settings || {};
+  abuse.settings = {
+    enabled: s.enabled !== false,
+    perKeyRpm: clampInt(s.perKeyRpm, DEFAULT_ABUSE_SETTINGS.perKeyRpm, 0, 100000),
+    perIpRpm: clampInt(s.perIpRpm, DEFAULT_ABUSE_SETTINGS.perIpRpm, 0, 100000),
+    maxConcurrentPerKey: clampInt(s.maxConcurrentPerKey, DEFAULT_ABUSE_SETTINGS.maxConcurrentPerKey, 0, 10000),
+    maxConcurrentPerIp: clampInt(s.maxConcurrentPerIp, DEFAULT_ABUSE_SETTINGS.maxConcurrentPerIp, 0, 10000),
+  };
+  if (Array.isArray(j.blockedIps)) {
+    abuse.blockedIps = j.blockedIps
+      .filter((x) => x && typeof x.ip === 'string' && x.ip.trim())
+      .slice(-1000)
+      .map((x) => ({ ip: x.ip.trim().slice(0, 64), note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0 }));
+  }
+  if (Array.isArray(j.blockedKeys)) {
+    abuse.blockedKeys = j.blockedKeys
+      .filter((x) => x && /^[0-9a-f]{8,64}$/.test(String(x.hash || '')))
+      .slice(-1000)
+      .map((x) => ({ id: String(x.id || newId()), hash: String(x.hash), mask: String(x.mask || '').slice(0, 80), note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0 }));
+  }
+}
+loadAbuse();
+
+function saveAbuse() {
+  try {
+    const tmp = ABUSE_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), ...abuse }, null, 2));
+    fs.renameSync(tmp, ABUSE_FILE);
+  } catch (e) { console.error('[astra-relay] 写防滥用配置失败:', e.message); }
+}
+
+const ipRate = new Map();
+const keyRate = new Map();
+const ipInflight = new Map();
+const keyInflight = new Map();
+
+function getClientIp(req) {
+  const clean = (s) => String(s || '').trim().replace(/^::ffff:/, '').slice(0, 64);
+  // 反向代理通常会写入 x-real-ip，或把真实客户端 IP 追加到 X-Forwarded-For 末尾；
+  // 优先取这两个可信位置，避免客户端伪造 X-Forwarded-For 首项绕过 IP 限流/封禁。
+  const real = req.headers['x-real-ip'];
+  if (typeof real === 'string' && real.trim()) return clean(real);
+  const h = req.headers['x-forwarded-for'];
+  if (typeof h === 'string' && h.trim()) {
+    const parts = h.split(',').map((x) => x.trim()).filter(Boolean);
+    if (parts.length) return clean(parts[parts.length - 1]);
+  }
+  return clean((req.socket && req.socket.remoteAddress) || '');
+}
+
+function clientKeyFromReq(req) {
+  const auth = req.headers['authorization'] || '';
+  const m = /^Bearer\s+(.+)$/i.exec(auth);
+  if (m) return m[1].trim();
+  const xkey = req.headers['x-api-key'];
+  return typeof xkey === 'string' ? xkey.trim() : '';
+}
+
+function keyId(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16);
+}
+
+function isIpBlocked(ip) {
+  return !!ip && abuse.blockedIps.some((x) => x.ip === ip);
+}
+
+function isKeyBlocked(hash) {
+  return !!hash && abuse.blockedKeys.some((x) => x.hash === hash);
+}
+
+function pruneHits(map, id, now) {
+  const arr = map.get(id);
+  if (!arr) return [];
+  while (arr.length && arr[0] <= now - RATE_WINDOW_MS) arr.shift();
+  if (!arr.length) { map.delete(id); return []; }
+  return arr;
+}
+
+function checkRateLimit(ip, keyHash) {
+  if (!abuse.settings.enabled) return { ok: true };
+  const now = Date.now();
+  const checks = [];
+  if (abuse.settings.perIpRpm > 0 && ip) checks.push(['ip', ip, abuse.settings.perIpRpm, ipRate]);
+  if (abuse.settings.perKeyRpm > 0 && keyHash) checks.push(['key', keyHash, abuse.settings.perKeyRpm, keyRate]);
+  for (const [scope, id, limit, map] of checks) {
+    const arr = pruneHits(map, id, now);
+    if (arr.length >= limit) {
+      const retryAfter = Math.max(1, Math.ceil((arr[0] + RATE_WINDOW_MS - now) / 1000));
+      return { ok: false, scope, limit, retryAfter };
+    }
+  }
+  for (const [scope, id, limit, map] of checks) {
+    const arr = pruneHits(map, id, now);
+    arr.push(now);
+    map.set(id, arr);
+  }
+  return { ok: true };
+}
+
+function acquireConcurrency(ip, keyHash) {
+  if (!abuse.settings.enabled) return { ok: true, release() {} };
+  const kl = abuse.settings.maxConcurrentPerKey;
+  const il = abuse.settings.maxConcurrentPerIp;
+  const kc = keyHash ? (keyInflight.get(keyHash) || 0) : 0;
+  const ic = ip ? (ipInflight.get(ip) || 0) : 0;
+  if (kl > 0 && keyHash && kc >= kl) return { ok: false, scope: 'key', limit: kl };
+  if (il > 0 && ip && ic >= il) return { ok: false, scope: 'ip', limit: il };
+  if (keyHash) keyInflight.set(keyHash, kc + 1);
+  if (ip) ipInflight.set(ip, ic + 1);
+  let released = false;
+  return {
+    ok: true,
+    release() {
+      if (released) return;
+      released = true;
+      if (keyHash) {
+        const n = (keyInflight.get(keyHash) || 1) - 1;
+        if (n > 0) keyInflight.set(keyHash, n); else keyInflight.delete(keyHash);
+      }
+      if (ip) {
+        const n = (ipInflight.get(ip) || 1) - 1;
+        if (n > 0) ipInflight.set(ip, n); else ipInflight.delete(ip);
+      }
+    },
+  };
+}
+
+const rateCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const map of [ipRate, keyRate]) {
+    for (const [id] of map) pruneHits(map, id, now);
+  }
+}, 5 * 60 * 1000);
+if (rateCleanupTimer && typeof rateCleanupTimer.unref === 'function') rateCleanupTimer.unref();
+
+function callSummary() {
+  const now = Date.now();
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+  let total24 = 0, ok24 = 0, fail24 = 0, authFail24 = 0, rateLimited24 = 0, blocked24 = 0;
+  const ips = new Set();
+  const keys = new Set();
+  for (const r of callLog) {
+    if ((Number(r.ts) || 0) < dayAgo) continue;
+    total24++;
+    const st = Number(r.status) || 0;
+    if (st >= 200 && st < 300) ok24++; else fail24++;
+    if (st === 401) authFail24++;
+    if (st === 429 || r.rateLimited) rateLimited24++;
+    if (st === 403 || r.blocked) blocked24++;
+    if (r.ip) ips.add(r.ip);
+    if (r.keyHash) keys.add(r.keyHash);
+  }
+  return {
+    recorded: callLog.length,
+    max: CALL_LOG_MAX,
+    last24h: total24,
+    ok24h: ok24,
+    fail24h: fail24,
+    successRate24h: total24 ? ok24 / total24 : null,
+    authFail24h: authFail24,
+    rateLimited24h: rateLimited24,
+    blocked24h: blocked24,
+    uniqueIps24h: ips.size,
+    uniqueKeys24h: keys.size,
+    settings: { ...abuse.settings },
+  };
+}
+
+function publicAbuse() {
+  return {
+    settings: { ...abuse.settings },
+    blockedIps: abuse.blockedIps.map((x) => ({ ip: x.ip, note: x.note || '', createdAt: x.createdAt || 0 })),
+    blockedKeys: abuse.blockedKeys.map((x) => ({ id: x.id, mask: x.mask || '', note: x.note || '', createdAt: x.createdAt || 0 })),
+  };
+}
+
+function callsPayload(limit) {
+  const lim = clampInt(limit == null ? 200 : limit, 200, 1, 1000);
+  return {
+    ok: true,
+    total: callLog.length,
+    limit: lim,
+    calls: callLog.slice(-lim).reverse(),
+    summary: callSummary(),
+    abuse: publicAbuse(),
+  };
+}
+
 function getAdminPassword() {
   return ENV_ADMIN_PASSWORD || config.adminPassword || '';
 }
@@ -570,6 +845,10 @@ async function handleAdminApi(req, res, u) {
     return sendJson(res, 200, adminState());
   }
 
+  if (req.method === 'GET' && u.pathname === '/admin/api/calls') {
+    return sendJson(res, 200, callsPayload(u.searchParams.get('limit')));
+  }
+
   if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
 
   const action = u.pathname.slice('/admin/api/'.length);
@@ -672,6 +951,81 @@ async function handleAdminApi(req, res, u) {
       if (!hit) return sendJson(res, 404, { error: { message: '源不存在' } });
       const r = await testSource(hit.source);
       return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
+    }
+
+    if (action === 'calls/clear') {
+      callLog.length = 0;
+      callSeq = 0;
+      saveCallLogSoon();
+      return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'abuse/settings') {
+      const s = abuse.settings;
+      if (typeof body.enabled === 'boolean') s.enabled = body.enabled;
+      const fields = ['perKeyRpm', 'perIpRpm', 'maxConcurrentPerKey', 'maxConcurrentPerIp'];
+      for (const k of fields) {
+        if (body[k] === undefined || body[k] === null || body[k] === '') continue;
+        const n = Number(body[k]);
+        if (!Number.isFinite(n) || n < 0) return sendJson(res, 400, { error: { message: `${k} 必须是大于等于 0 的数字` } });
+        s[k] = Math.min(k.startsWith('max') ? 10000 : 100000, Math.round(n));
+      }
+      saveAbuse();
+      return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'abuse/block-ip') {
+      const ip = String(body.ip || '').trim().replace(/^::ffff:/, '').slice(0, 64);
+      if (!ip || /\s/.test(ip)) return sendJson(res, 400, { error: { message: 'IP 格式不正确' } });
+      const exist = abuse.blockedIps.find((x) => x.ip === ip);
+      if (exist) {
+        if (typeof body.note === 'string') exist.note = body.note.slice(0, 120);
+      } else {
+        abuse.blockedIps.push({ ip, note: String(body.note || '').slice(0, 120), createdAt: Date.now() });
+        if (abuse.blockedIps.length > 1000) abuse.blockedIps.splice(0, abuse.blockedIps.length - 1000);
+      }
+      saveAbuse();
+      return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'abuse/unblock-ip') {
+      const ip = String(body.ip || '').trim().replace(/^::ffff:/, '');
+      abuse.blockedIps = abuse.blockedIps.filter((x) => x.ip !== ip);
+      saveAbuse();
+      return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'abuse/block-key') {
+      const rawKey = typeof body.key === 'string' ? body.key.trim() : '';
+      let hash = '';
+      let mask = '';
+      if (rawKey) {
+        hash = keyId(rawKey);
+        mask = maskKey(rawKey);
+      } else {
+        hash = String(body.keyHash || '').trim().toLowerCase();
+        mask = String(body.keyMask || body.mask || '').trim().slice(0, 80);
+      }
+      if (!/^[0-9a-f]{8,64}$/.test(hash)) return sendJson(res, 400, { error: { message: '缺少有效的 Key 指纹' } });
+      if (!abuse.blockedKeys.some((x) => x.hash === hash)) {
+        abuse.blockedKeys.push({
+          id: newId(),
+          hash,
+          mask: mask || ('hash:' + hash.slice(0, 8)),
+          note: String(body.note || '').slice(0, 120),
+          createdAt: Date.now(),
+        });
+        if (abuse.blockedKeys.length > 1000) abuse.blockedKeys.splice(0, abuse.blockedKeys.length - 1000);
+      }
+      saveAbuse();
+      return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'abuse/unblock-key') {
+      const id = String(body.id || '').trim();
+      abuse.blockedKeys = abuse.blockedKeys.filter((x) => x.id !== id);
+      saveAbuse();
+      return sendJson(res, 200, callsPayload(300));
     }
 
     return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -1270,24 +1624,96 @@ async function trySource(source, ctx) {
   }
 }
 
-async function handleProxy(req, res, u) {
+// 统一处理 /v1/* 的防滥用检查、鉴权和请求记录上下文
+async function handleV1(req, res, u, access) {
+  access.method = req.method;
+  access.path = u.pathname;
+  access.ip = getClientIp(req);
+  access.ua = String(req.headers['user-agent'] || '').slice(0, 180);
+  const presentedKey = clientKeyFromReq(req);
+  access.keyMask = presentedKey ? maskKey(presentedKey) : '';
+  access.keyHash = presentedKey ? keyId(presentedKey) : '';
+  access.auth = false;
+
+  if (isIpBlocked(access.ip)) {
+    access.blocked = true;
+    access.error = 'IP blocked';
+    sendJson(res, 403, { error: { message: 'IP has been blocked by admin', type: 'permission_error', code: 'blocked_ip' } });
+    return { status: 403 };
+  }
+  if (presentedKey && isKeyBlocked(access.keyHash)) {
+    access.blocked = true;
+    access.error = 'API key blocked';
+    sendJson(res, 403, { error: { message: 'API key has been blocked by admin', type: 'permission_error', code: 'blocked_key' } });
+    return { status: 403 };
+  }
+
+  const rl = checkRateLimit(access.ip, access.keyHash);
+  if (!rl.ok) {
+    access.rateLimited = true;
+    access.error = `rate limit exceeded: ${rl.scope} ${rl.limit}/min`;
+    sendJson(res, 429, {
+      error: { message: `Rate limit exceeded: ${rl.scope} limit is ${rl.limit} requests/minute`, type: 'rate_limit_error', code: 'rate_limited' },
+    }, { 'retry-after': String(rl.retryAfter) });
+    return { status: 429 };
+  }
+
   if (!authorizedClient(req)) {
+    access.error = 'Invalid API key';
     sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
     return { status: 401 };
   }
+  access.auth = true;
+
+  if (req.method === 'GET' && u.pathname === '/v1/models') {
+    const ids = listedModelIds();
+    sendJson(res, 200, {
+      object: 'list',
+      data: ids.map((id) => ({ id, object: 'model', created: 1735689600, owned_by: 'astra-relay' })),
+    });
+    return { status: 200 };
+  }
+
+  if (req.method === 'POST' && PROXY_PATHS.has(u.pathname)) {
+    const slot = acquireConcurrency(access.ip, access.keyHash);
+    if (!slot.ok) {
+      access.rateLimited = true;
+      access.error = `concurrency limit exceeded: ${slot.scope} ${slot.limit}`;
+      sendJson(res, 429, {
+        error: { message: `Concurrency limit exceeded: ${slot.scope} limit is ${slot.limit} in-flight requests`, type: 'rate_limit_error', code: 'concurrency_limited' },
+      }, { 'retry-after': '1' });
+      return { status: 429 };
+    }
+    try {
+      return await handleProxy(req, res, u, access);
+    } finally {
+      slot.release();
+    }
+  }
+
+  access.error = 'Not found';
+  sendJson(res, 404, { error: { message: 'Not found', type: 'invalid_request_error' } });
+  return { status: 404 };
+}
+
+async function handleProxy(req, res, u, access) {
   const rawBody = await readBody(req);
   let payload = null;
   try { payload = JSON.parse(rawBody.toString('utf8')); } catch {}
   if (!payload || typeof payload !== 'object' || !payload.model) {
+    access.error = 'Request body must be JSON with "model"';
     sendJson(res, 400, { error: { message: 'Request body must be JSON with "model"', type: 'invalid_request_error' } });
     return { status: 400 };
   }
   const modelId = String(payload.model);
+  access.model = modelId;
+  access.stream = payload.stream === true;
   const isAuto = modelId === AUTO_MODEL_ID;
   let candidates = [];
   if (isAuto) {
     candidates = autoCandidates();
     if (!candidates.length) {
+      access.error = '自动档 auto 当前没有任何可用的模型/上游源';
       sendJson(res, 503, { error: { message: '自动档 auto 当前没有任何可用的模型/上游源', type: 'api_error', code: 'no_upstream' } });
       return { status: 503 };
     }
@@ -1295,6 +1721,7 @@ async function handleProxy(req, res, u) {
     const model = findModel(modelId);
     if (!model) {
       const ids = listedModelIds();
+      access.error = `model "${modelId}" is not available`;
       sendJson(res, 404, {
         error: {
           message: `model "${modelId}" is not available on this relay (available: ${ids.join(', ') || 'none'})`,
@@ -1305,15 +1732,18 @@ async function handleProxy(req, res, u) {
       return { status: 404 };
     }
     if (model.enabled === false) {
+      access.error = `model "${modelId}" is disabled`;
       sendJson(res, 404, { error: { message: `model "${modelId}" is disabled on this relay`, type: 'invalid_request_error', code: 'model_not_found' } });
       return { status: 404 };
     }
     const enabledSources = model.sources.filter((s) => s.enabled !== false);
     if (!enabledSources.length) {
+      access.error = `model "${modelId}" has no enabled upstream source`;
       sendJson(res, 503, { error: { message: `model "${modelId}" 还没有配置可用的上游源`, type: 'api_error', code: 'no_upstream' } });
       return { status: 503 };
     }
     if (!enabledSources.some((s) => s.baseUrl)) {
+      access.error = `model "${modelId}" upstream source missing Base URL`;
       sendJson(res, 503, { error: { message: `model "${modelId}" 的上游源缺少 Base URL`, type: 'api_error', code: 'no_upstream' } });
       return { status: 503 };
     }
@@ -1345,9 +1775,17 @@ async function handleProxy(req, res, u) {
     if (r.done) {
       markSuccess(src.id);
       statRecord(src.id, true, r.ms, r.usage);
+      access.resolvedModel = m.id;
+      access.source = src.name || src.id;
+      access.tokens = r.usage || null;
+      if (r.passthrough) access.error = `upstream HTTP ${res.statusCode} passthrough`;
+      else if (res.statusCode >= 400) access.error = r.note || `HTTP ${res.statusCode}`;
       return { status: res.statusCode, note: `model=${isAuto ? 'auto->' + m.id : modelId} source=${src.name || src.id} ms=${r.ms}${r.streamed ? ' stream' : ''}${r.note ? ' ' + r.note : ''}` };
     }
     if (r.clientClosed) {
+      access.resolvedModel = m.id;
+      access.source = src.name || src.id;
+      access.error = 'client closed';
       return { status: 499, note: `model=${isAuto ? 'auto->' + m.id : modelId} source=${src.name || src.id} client closed` };
     }
     last = r;
@@ -1361,6 +1799,8 @@ async function handleProxy(req, res, u) {
     res.removeHeader('x-astra-model');
     res.removeHeader('x-astra-source');
   }
+  access.attempts = errors.length;
+  access.error = `${isAuto ? 'auto: ' : ''}all upstream sources failed: ${errors.join(' | ').slice(0, 260)}`;
   sendJson(res, status, {
     error: {
       message: `${isAuto ? '自动档 auto：' : ''}所有上游源均失败（${candidates.length} 个）：${errors.join('；')}`,
@@ -1381,6 +1821,7 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://local');
   let status = 500;
   let note = '';
+  let v1Access = null;
   try {
     if (req.method === 'OPTIONS') {
       status = 204;
@@ -1412,21 +1853,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === 'GET' && u.pathname === '/v1/models') {
-      if (!authorizedClient(req)) {
-        status = 401;
-        return sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
-      }
-      status = 200;
-      const ids = listedModelIds();
-      return sendJson(res, 200, {
-        object: 'list',
-        data: ids.map((id) => ({ id, object: 'model', created: 1735689600, owned_by: 'astra-relay' })),
-      });
-    }
-
-    if (req.method === 'POST' && PROXY_PATHS.has(u.pathname)) {
-      const r = await handleProxy(req, res, u);
+    if (u.pathname.startsWith('/v1/')) {
+      v1Access = { ts: started };
+      const r = await handleV1(req, res, u, v1Access);
       status = r.status;
       note = r.note || '';
       return;
@@ -1435,14 +1864,42 @@ const server = http.createServer(async (req, res) => {
     status = 404;
     return sendJson(res, 404, { error: { message: 'Not found', type: 'invalid_request_error' } });
   } catch (e) {
-    status = 500;
+    status = res.headersSent ? 500 : 502;
     note = String((e && e.message) || e);
+    if (v1Access) v1Access.error = note;
     if (!res.headersSent) {
       try { sendJson(res, 502, { error: { message: `relay error: ${note}`, type: 'api_error' } }); } catch {}
     } else {
       try { res.end(); } catch {}
     }
   } finally {
+    if (v1Access) {
+      try {
+        addCallRecord({
+          ts: v1Access.ts || started,
+          method: req.method,
+          path: u.pathname,
+          status: Number(status) || 0,
+          ms: Date.now() - started,
+          auth: v1Access.auth,
+          ip: v1Access.ip || getClientIp(req),
+          ua: v1Access.ua || String(req.headers['user-agent'] || ''),
+          keyMask: v1Access.keyMask || '',
+          keyHash: v1Access.keyHash || '',
+          model: v1Access.model || '',
+          resolvedModel: v1Access.resolvedModel || '',
+          source: v1Access.source || '',
+          stream: !!v1Access.stream,
+          tokens: v1Access.tokens || null,
+          attempts: v1Access.attempts || 0,
+          error: v1Access.error || (status >= 400 ? note : ''),
+          blocked: !!v1Access.blocked,
+          rateLimited: !!v1Access.rateLimited,
+        });
+      } catch (e) {
+        console.error('[astra-relay] 记录调用失败:', e.message);
+      }
+    }
     console.log(`[${new Date().toISOString()}] ${req.method} ${u.pathname} -> ${status} ${Date.now() - started}ms ${note}`);
   }
 });
