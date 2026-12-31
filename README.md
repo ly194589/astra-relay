@@ -7,7 +7,11 @@
 - OpenAI 兼容接口：`GET /v1/models`、`POST /v1/chat/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/completions`（非流式和 SSE 流式都支持）
 - **按模型配置多个上游源**：每个模型下可以加多个厂家的源（名称、Base URL、API Key、可选模型映射、启用/停用、上下调整顺序）
 - **自动切换**：请求按顺序尝试源，某个源连接失败 / 超时 / 返回非 2xx / 返回 error JSON 时，自动切到下一个源；失败的源进入冷却期（60s 起，指数退避，最长 600s），冷却期内优先走其它源；全部源都在冷却时仍按顺序兜底尝试
-- 用户前台：浏览器打开 `/`，支持账号注册申请 / 登录、在线对话、查看模型列表与接入文档；登录后可在「账号中心」里创建、撤销自己的 API 密钥（新密钥自动设为当前对话密钥，且只在创建时显示一次）；前台不再提供未登录直接填写/设置密钥的入口
+- 用户前台（控制台式布局）：左侧边栏导航，包含「概览」「在线对话」「模型广场」「费用账单」「API 密钥」「账户设置」「接入文档」，hash 路由无刷新切换；新密钥只在创建时显示一次并自动设为当前对话密钥；前台不提供未登录直接填写/设置密钥的入口
+- **模型费率与按量计费**：后台可设置全局默认输入/输出单价（每百万 Token）和按次附加费、结算币种（CNY ¥ / USD $），也可为每个模型单独覆盖费率；仅对模型推理接口（chat/completions、responses、completions、embeddings）且 HTTP 2xx 成功的请求计费，拉取 `/v1/models` 和失败请求不计费；账单记录当时的费率快照，改费率不影响历史账单
+- **个人中心与费用账单**：用户个人页展示累计/今日/近 24h 调用次数、Token、费用与近 14 天趋势图；「费用账单」页支持按时间范围（24h/7d/30d/90d/全部）与模型筛选、分页查询逐笔费用明细、导出 CSV；「账户设置」支持自助修改密码
+- **持久化用量与账单**：用户用量聚合保存在 `users.json`（按日/按模型分桶），逐笔计费流水独立保存在 `<DATA_DIR>/ledger.json`（默认最多 20000 条，可用 `LEDGER_MAX` 调整），清空后台「调用记录」不会清除历史账单；流式 `/chat/completions` 自动注入 `stream_options.include_usage` 以统计 Token（上游不支持时会自动回退重试）
+- **管理后台（侧边栏布局）**：包含「运营总览」「账号与审核」「模型费率设置」「费用与账单」「模型与源管理」「源连通率」「调用记录与风控」「接入文档」，账号列表展示各账号累计用量与费用并支持重置用量
 - **账号管理系统**：用户名 + 密码注册申请，**需管理员审核通过后**才能登录和创建密钥（HttpOnly cookie 会话 30 天），每账号最多 10 个有效 API 密钥；`/v1/*` 同时校验账号密钥和原有 `API_KEYS`（账号待审核返回 403，账号被停用返回 403 `account_disabled`，密钥被撤销返回 401）；数据保存在 `<DATA_DIR>/users.json`，密码使用 scrypt 哈希、密钥只保存 SHA-256 指纹和掩码
 - 管理后台「账号管理」：查看账号与密钥掩码、审核通过/拒绝待审核申请、停用/启用/删除账号、直接新建已启用账号、撤销密钥、开关前台注册申请入口
 - 管理后台：浏览器打开 `/admin`，输入 `ADMIN_PASSWORD` 登录后可增删模型、增删改源、拖动顺序（↑/↓）、逐源测试、查看状态
@@ -51,12 +55,18 @@
 - `POST /admin/api/account/delete` `{userId}`
 - `POST /admin/api/account/key/revoke` `{userId, keyId}`
 - `POST /admin/api/account/settings` `{allowRegistration}`
+- `POST /admin/api/account/usage/reset` `{userId}`：清零指定账号的累计用量与账单流水
+- `POST /admin/api/pricing/save` `{currency: "CNY"|"USD", defaultInput, defaultOutput, defaultPerCall, rates: { [modelId]: {input, output, perCall} }}`：保存全局默认费率与各模型独立费率（rates 中未列出的模型使用默认费率）
+- `GET  /admin/api/billing?days=30&userId=&limit=200`：全站费用统计、按模型费用汇总与最近计费流水
 
 ## 用户账号 API（`/account/api/*`，浏览器 cookie 会话）
 
 - `POST /account/api/register` `{username, password}`：提交注册申请，账号状态为 `pending`，不创建密钥也不写入登录 cookie；需管理员审核通过后才能登录
 - `POST /account/api/login` `{username, password}` / `POST /account/api/logout`
-- `GET  /account/api/me`：当前账号、密钥掩码与调用用量
+- `GET  /account/api/me`：当前账号、密钥掩码、调用量/费用汇总、近 14 天趋势与公开模型费率
+- `GET  /account/api/billing?days=30&model=&limit=20&offset=0`：当前登录用户自己的费用明细与筛选汇总（`format=csv` 导出带 BOM 的 CSV）
+- `GET  /account/api/pricing`：公开模型费率表
+- `POST /account/api/password` `{currentPassword, newPassword}`：修改登录密码
 - `POST /account/api/keys/create` `{name}`：创建密钥（返回一次完整 `createdKey.token`）
 - `POST /account/api/keys/revoke` `{id}`：撤销密钥，立即失效
 - 账号密钥直接作为 `Authorization: Bearer sk-astra-...`（或 `x-api-key`）调用 `/v1/models`、`/v1/chat/completions` 等接口

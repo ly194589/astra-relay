@@ -175,6 +175,7 @@ function seedConfig() {
   return {
     version: 2,
     adminPassword: ENV_ADMIN_PASSWORD || ('astra-' + crypto.randomBytes(9).toString('hex')),
+    pricing: normalizePricing(null),
     clientKeys: [],
     models: list.map((id) => ({
       id,
@@ -190,6 +191,7 @@ function loadConfig() {
     if (j && Array.isArray(j.models)) {
       j.clientKeys = Array.isArray(j.clientKeys) ? j.clientKeys : [];
       j.modelAliases = (j.modelAliases && typeof j.modelAliases === 'object' && !Array.isArray(j.modelAliases)) ? j.modelAliases : {};
+      j.pricing = normalizePricing(j.pricing);
       for (const m of j.models) {
         m.id = String(m.id || '');
         m.enabled = m.enabled !== false;
@@ -215,6 +217,272 @@ function saveConfig() {
   const tmp = CONFIG_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
   fs.renameSync(tmp, CONFIG_FILE);
+}
+
+// ---------------------------------------------------------------- 模型费率与计费账单
+
+const BILLABLE_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/completions', '/v1/embeddings']);
+const LEDGER_FILE = path.join(DATA_DIR, 'ledger.json');
+const LEDGER_MAX = Math.min(100000, Math.max(1000, Number(process.env.LEDGER_MAX || 20000) || 20000));
+
+function round6(n) { return Math.round((Number(n) || 0) * 1e6) / 1e6; }
+function round8(n) { return Math.round((Number(n) || 0) * 1e8) / 1e8; }
+function nonNegRate(v, def) {
+  if (v === '' || v === null || v === undefined) return def;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return NaN;
+  return Math.min(1000000, Math.round(n * 1e6) / 1e6);
+}
+function currencySymbol(c) { return String(c || '').toUpperCase() === 'USD' ? '$' : '¥'; }
+function normalizePricing(raw) {
+  const out = { currency: 'CNY', defaultInput: 2, defaultOutput: 8, defaultPerCall: 0, models: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  const cur = String(raw.currency || 'CNY').toUpperCase();
+  out.currency = cur === 'USD' || cur === '$' ? 'USD' : 'CNY';
+  for (const [k, def] of [['defaultInput', 2], ['defaultOutput', 8], ['defaultPerCall', 0]]) {
+    const v = nonNegRate(raw[k], def);
+    if (!Number.isNaN(v)) out[k] = v;
+  }
+  if (raw.models && typeof raw.models === 'object' && !Array.isArray(raw.models)) {
+    for (const [id, r] of Object.entries(raw.models)) {
+      if (!r || typeof r !== 'object' || !id || id.length > 200) continue;
+      const input = nonNegRate(r.input, out.defaultInput);
+      const output = nonNegRate(r.output, out.defaultOutput);
+      const perCall = nonNegRate(r.perCall, out.defaultPerCall);
+      if ([input, output, perCall].some(Number.isNaN)) continue;
+      out.models[id] = { input, output, perCall };
+    }
+  }
+  return out;
+}
+function dayKey(ts) {
+  // 按北京时间（UTC+8）归属自然日
+  return new Date((Number(ts) || Date.now()) + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+function modelRateFor(modelId, fallbackModelId) {
+  const p = config.pricing || (config.pricing = normalizePricing(null));
+  let r = p.models[modelId];
+  if (!r && fallbackModelId) r = p.models[fallbackModelId];
+  if (!r) {
+    const m = modelId ? findModel(modelId) : null;
+    if (m) r = p.models[m.id];
+  }
+  if (!r) return { input: p.defaultInput, output: p.defaultOutput, perCall: p.defaultPerCall, custom: false };
+  return { input: r.input, output: r.output, perCall: r.perCall, custom: true };
+}
+function computeCost(tokens, rates) {
+  const tin = tokens ? (Number(tokens.input != null ? tokens.input : tokens.prompt) || 0) : 0;
+  const tout = tokens ? (Number(tokens.output != null ? tokens.output : tokens.completion) || 0) : 0;
+  const perCall = Number(rates.perCall) || 0;
+  const raw = (tin / 1e6) * rates.input + (tout / 1e6) * rates.output + perCall;
+  return round8(raw);
+}
+function publicPricing() {
+  const p = config.pricing || (config.pricing = normalizePricing(null));
+  const models = {};
+  for (const m of config.models) {
+    const r = modelRateFor(m.id);
+    models[m.id] = { input: r.input, output: r.output, perCall: r.perCall, custom: r.custom };
+  }
+  const overrides = {};
+  for (const [k, v] of Object.entries(p.models || {})) overrides[k] = { input: v.input, output: v.output, perCall: v.perCall };
+  return {
+    currency: p.currency,
+    currencySymbol: currencySymbol(p.currency),
+    defaultInput: p.defaultInput,
+    defaultOutput: p.defaultOutput,
+    defaultPerCall: p.defaultPerCall,
+    overrides,
+    models,
+  };
+}
+
+const ledger = [];
+let ledgerSaveTimer = null;
+function saveLedgerNow() {
+  try {
+    const tmp = LEDGER_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), records: ledger }));
+    fs.renameSync(tmp, LEDGER_FILE);
+  } catch (e) { console.error('[astra-relay] 写账单流水失败:', e.message); }
+}
+function saveLedgerSoon() {
+  if (ledgerSaveTimer) return;
+  ledgerSaveTimer = setTimeout(() => { ledgerSaveTimer = null; saveLedgerNow(); }, 800);
+  if (ledgerSaveTimer && typeof ledgerSaveTimer.unref === 'function') ledgerSaveTimer.unref();
+}
+(function loadLedger() {
+  const j = safeReadJson(LEDGER_FILE);
+  const arr = j && Array.isArray(j.records) ? j.records : (Array.isArray(j) ? j : []);
+  for (const r of arr) if (r && typeof r === 'object' && r.userId) ledger.push(r);
+  if (ledger.length > LEDGER_MAX) ledger.splice(0, ledger.length - LEDGER_MAX);
+})();
+
+function emptyUsageBucket() {
+  return { requests: 0, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+}
+function normalizeUserUsage(raw) {
+  const u = emptyUsageBucket();
+  u.days = {};
+  u.byModel = {};
+  if (raw && typeof raw === 'object') {
+    for (const k of ['requests', 'ok', 'promptTokens', 'completionTokens', 'totalTokens']) u[k] = Math.max(0, Number(raw[k]) || 0);
+    u.cost = Math.max(0, Number(raw.cost) || 0);
+    if (raw.days && typeof raw.days === 'object') {
+      for (const [dk, dv] of Object.entries(raw.days)) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !dv || typeof dv !== 'object') continue;
+        u.days[dk] = {
+          requests: Math.max(0, Number(dv.requests) || 0), ok: Math.max(0, Number(dv.ok) || 0),
+          promptTokens: Math.max(0, Number(dv.promptTokens) || 0), completionTokens: Math.max(0, Number(dv.completionTokens) || 0),
+          totalTokens: Math.max(0, Number(dv.totalTokens) || 0), cost: Math.max(0, Number(dv.cost) || 0),
+        };
+      }
+    }
+    if (raw.byModel && typeof raw.byModel === 'object') {
+      for (const [mk, mv] of Object.entries(raw.byModel)) {
+        if (!mv || typeof mv !== 'object') continue;
+        u.byModel[mk] = {
+          requests: Math.max(0, Number(mv.requests) || 0), ok: Math.max(0, Number(mv.ok) || 0),
+          promptTokens: Math.max(0, Number(mv.promptTokens) || 0), completionTokens: Math.max(0, Number(mv.completionTokens) || 0),
+          totalTokens: Math.max(0, Number(mv.totalTokens) || 0), cost: Math.max(0, Number(mv.cost) || 0),
+        };
+      }
+    }
+  }
+  return u;
+}
+function pruneUserUsageDays(u) {
+  const keys = Object.keys(u.days || {}).sort();
+  while (keys.length > 120) delete u.days[keys.shift()];
+}
+function recordUserBilling(user, entry) {
+  const u = user.usage || (user.usage = normalizeUserUsage(null));
+  const ok = entry.status >= 200 && entry.status < 300 ? 1 : 0;
+  const tin = (entry.tokens && entry.tokens.input) || 0;
+  const tout = (entry.tokens && entry.tokens.output) || 0;
+  const ttot = (entry.tokens && (entry.tokens.total || tin + tout)) || 0;
+  const cost = ok ? (Number(entry.cost) || 0) : 0;
+  const bump = (b) => {
+    b.requests++; b.ok += ok;
+    b.promptTokens += tin; b.completionTokens += tout; b.totalTokens += ttot;
+    b.cost = round8(b.cost + cost);
+  };
+  bump(u);
+  const dk = dayKey(entry.ts);
+  bump(u.days[dk] || (u.days[dk] = emptyUsageBucket()));
+  const mk = entry.model || entry.requestedModel || 'unknown';
+  bump(u.byModel[mk] || (u.byModel[mk] = emptyUsageBucket()));
+  pruneUserUsageDays(u);
+  ledger.push(entry);
+  if (ledger.length > LEDGER_MAX) ledger.splice(0, ledger.length - LEDGER_MAX);
+  saveLedgerSoon();
+  saveAccountsSoon();
+}
+
+function filterLedger(opts) {
+  opts = opts || {};
+  const now = Date.now();
+  const days = Number(opts.days) || 0;
+  const since = days > 0 ? now - days * 24 * 3600 * 1000 : 0;
+  const model = String(opts.model || '').trim();
+  const userId = String(opts.userId || '').trim();
+  const out = [];
+  for (let i = ledger.length - 1; i >= 0; i--) {
+    const r = ledger[i];
+    if (userId && r.userId !== userId) continue;
+    if (r.ts < since) continue;
+    if (model && r.model !== model && r.requestedModel !== model) continue;
+    out.push(r);
+  }
+  return out;
+}
+function summarizeLedgerRows(rows) {
+  const s = { count: rows.length, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+  const dayMap = new Map();
+  for (const r of rows) {
+    if (r.status >= 200 && r.status < 300) s.ok++;
+    const tin = (r.tokens && r.tokens.input) || 0;
+    const tout = (r.tokens && r.tokens.output) || 0;
+    const ttot = (r.tokens && (r.tokens.total || tin + tout)) || 0;
+    s.promptTokens += tin; s.completionTokens += tout; s.totalTokens += ttot;
+    s.cost = round8(s.cost + (Number(r.cost) || 0));
+    const dk = dayKey(r.ts);
+    let d = dayMap.get(dk);
+    if (!d) { d = { date: dk, requests: 0, ok: 0, totalTokens: 0, cost: 0 }; dayMap.set(dk, d); }
+    d.requests++; d.ok += (r.status >= 200 && r.status < 300) ? 1 : 0;
+    d.totalTokens += ttot; d.cost = round8(d.cost + (Number(r.cost) || 0));
+  }
+  s.days = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  return s;
+}
+
+function adminBillingSummary() {
+  const cur = (config.pricing && config.pricing.currency) || 'CNY';
+  const sym = currencySymbol(cur);
+  const now = Date.now();
+  const todayK = dayKey(now);
+  let totalCost = 0, totalRequests = 0, okRequests = 0, totalTokens = 0, todayCost = 0, last24hCost = 0;
+  for (const u of accounts.users) {
+    const us = u.usage;
+    if (!us) continue;
+    totalCost += Number(us.cost) || 0;
+    totalRequests += Number(us.requests) || 0;
+    okRequests += Number(us.ok) || 0;
+    totalTokens += Number(us.totalTokens) || 0;
+    if (us.days && us.days[todayK]) todayCost += Number(us.days[todayK].cost) || 0;
+  }
+  const since = now - 24 * 3600 * 1000;
+  const modelMap = new Map();
+  for (const r of ledger) {
+    if (r.ts >= since) last24hCost += Number(r.cost) || 0;
+    const mk = r.model || r.requestedModel || 'unknown';
+    let m = modelMap.get(mk);
+    if (!m) { m = { model: mk, requests: 0, totalTokens: 0, cost: 0 }; modelMap.set(mk, m); }
+    m.requests++;
+    m.totalTokens += (r.tokens && (r.tokens.total || ((r.tokens.input || 0) + (r.tokens.output || 0)))) || 0;
+    m.cost = round8(m.cost + (Number(r.cost) || 0));
+  }
+  return {
+    currency: cur, currencySymbol: sym,
+    totalCost: round8(totalCost), totalRequests, okRequests, totalTokens,
+    todayCost: round8(todayCost), last24hCost: round8(last24hCost),
+    byModel: Array.from(modelMap.values()).sort((a, b) => b.cost - a.cost),
+  };
+}
+
+function userUsageSummary(user) {
+  const u = user.usage || normalizeUserUsage(null);
+  const now = Date.now();
+  const since = now - 24 * 3600 * 1000;
+  let last24hRequests = 0, last24hCost = 0, last24hTokens = 0;
+  for (const r of ledger) {
+    if (r.userId !== user.id || r.ts < since) continue;
+    last24hRequests++;
+    last24hCost += Number(r.cost) || 0;
+    last24hTokens += (r.tokens && (r.tokens.total || ((r.tokens.input || 0) + (r.tokens.output || 0)))) || 0;
+  }
+  const today = (u.days && u.days[dayKey(now)]) || emptyUsageBucket();
+  const days = [];
+  for (let i = 13; i >= 0; i--) {
+    const k = dayKey(now - i * 24 * 3600 * 1000);
+    const d = (u.days && u.days[k]) || emptyUsageBucket();
+    days.push({ date: k, requests: d.requests || 0, ok: d.ok || 0, totalTokens: d.totalTokens || 0, cost: round8(d.cost || 0) });
+  }
+  const byModel = Object.entries(u.byModel || {}).map(([model, d]) => ({
+    model, requests: d.requests || 0, ok: d.ok || 0,
+    promptTokens: d.promptTokens || 0, completionTokens: d.completionTokens || 0, totalTokens: d.totalTokens || 0,
+    cost: round8(d.cost || 0),
+  })).sort((a, b) => (b.cost - a.cost) || (b.totalTokens - a.totalTokens)).slice(0, 50);
+  const cur = (config.pricing && config.pricing.currency) || 'CNY';
+  return {
+    requests: u.requests || 0, ok: u.ok || 0,
+    promptTokens: u.promptTokens || 0, completionTokens: u.completionTokens || 0, totalTokens: u.totalTokens || 0,
+    cost: round8(u.cost || 0),
+    last24hRequests, last24hCost: round8(last24hCost), last24hTokens,
+    todayRequests: today.requests || 0, todayCost: round8(today.cost || 0),
+    days, byModel,
+    currency: cur, currencySymbol: currencySymbol(cur),
+  };
 }
 
 // ---------------------------------------------------------------- 用户账号与 API 密钥（持久化到 DATA_DIR/users.json）
@@ -295,6 +563,7 @@ function loadAccounts() {
     u.createdAt = Number(u.createdAt) || Date.now();
     u.lastLoginAt = Number(u.lastLoginAt) || 0;
     u.keys = Array.isArray(u.keys) ? u.keys : [];
+    u.usage = normalizeUserUsage(u.usage);
     for (const k of u.keys) {
       if (!k || typeof k !== 'object') continue;
       k.id = k.id || newAccountId('k');
@@ -398,23 +667,15 @@ function adminAccountsPayload() {
         id: k.id, name: k.name, mask: k.mask, createdAt: k.createdAt,
         lastUsedAt: k.lastUsedAt || 0, lastUsedIp: k.lastUsedIp || '', revokedAt: k.revokedAt || 0,
       })),
+      usage: userUsageSummary(u),
     })),
+    pricing: publicPricing(),
+    billingTotalCost: adminBillingSummary().totalCost,
   };
 }
 
 function accountUsage(user) {
-  const keyHashIds = new Set(activeAccountKeys(user).map((k) => String(k.hash || '').slice(0, 16)));
-  let requests = 0, ok = 0, tokens = 0, last24h = 0;
-  const since = Date.now() - 24 * 60 * 60 * 1000;
-  for (const r of callLog) {
-    const mine = (r.userId && r.userId === user.id) || (r.keyHash && keyHashIds.has(r.keyHash));
-    if (!mine) continue;
-    requests++;
-    if (r.ok) ok++;
-    if (r.tokens && Number(r.tokens.total) > 0) tokens += Number(r.tokens.total) || 0;
-    if ((Number(r.ts) || 0) >= since) last24h++;
-  }
-  return { requests, ok, tokens, last24h };
+  return userUsageSummary(user);
 }
 
 function getCookieValue(req, name) {
@@ -747,6 +1008,26 @@ function addCallRecord(rec) {
     blocked: !!rec.blocked,
     rateLimited: !!rec.rateLimited,
   };
+  const billable = BILLABLE_PATHS.has(item.path);
+  const billedModel = item.resolvedModel || item.model;
+  const rates = modelRateFor(billedModel, item.model);
+  const okStatus = item.status >= 200 && item.status < 300;
+  item.cost = billable && okStatus ? computeCost(tokens, rates) : 0;
+  item.currency = (config.pricing && config.pricing.currency) || 'CNY';
+  item.rates = { input: rates.input, output: rates.output, perCall: rates.perCall };
+  if (item.userId && billable) {
+    const owner = findAccountById(item.userId);
+    if (owner) {
+      recordUserBilling(owner, {
+        id: item.id, ts: item.ts, userId: owner.id, username: owner.username,
+        keyId: item.keyId, keyMask: item.keyMask,
+        model: billedModel || item.model, requestedModel: item.model,
+        tokens: tokens || { input: 0, output: 0, total: 0 },
+        cost: item.cost, currency: item.currency,
+        rates: item.rates, status: item.status, ms: item.ms, source: item.source,
+      });
+    }
+  }
   callLog.push(item);
   if (callLog.length > CALL_LOG_MAX) callLog.splice(0, callLog.length - CALL_LOG_MAX);
   saveCallLogSoon();
@@ -896,10 +1177,13 @@ function callSummary() {
   const now = Date.now();
   const dayAgo = now - 24 * 60 * 60 * 1000;
   let total24 = 0, ok24 = 0, fail24 = 0, authFail24 = 0, rateLimited24 = 0, blocked24 = 0;
+  let costTotal = 0, cost24 = 0;
   const ips = new Set();
   const keys = new Set();
   for (const r of callLog) {
+    costTotal += Number(r.cost) || 0;
     if ((Number(r.ts) || 0) < dayAgo) continue;
+    cost24 += Number(r.cost) || 0;
     total24++;
     const st = Number(r.status) || 0;
     if (st >= 200 && st < 300) ok24++; else fail24++;
@@ -919,6 +1203,10 @@ function callSummary() {
     authFail24h: authFail24,
     rateLimited24h: rateLimited24,
     blocked24h: blocked24,
+    costTotal: round8(costTotal),
+    cost24h: round8(cost24),
+    currency: (config.pricing && config.pricing.currency) || 'CNY',
+    currencySymbol: currencySymbol((config.pricing && config.pricing.currency) || 'CNY'),
     uniqueIps24h: ips.size,
     uniqueKeys24h: keys.size,
     settings: { ...abuse.settings },
@@ -1072,9 +1360,12 @@ function adminState() {
     dataDir: DATA_DIR,
     clientKeys: clientKeys(),
     accounts: accountsSummary(),
+    pricing: publicPricing(),
+    billing: adminBillingSummary(),
     models: config.models.map((m) => ({
       id: m.id,
       enabled: m.enabled !== false,
+      price: modelRateFor(m.id),
       stats: statsOutForModel(m),
       sources: m.sources.map((s) => {
         const st = stGet(s.id);
@@ -1176,6 +1467,19 @@ async function handleAdminApi(req, res, u) {
 
   if (req.method === 'GET' && u.pathname === '/admin/api/accounts') {
     return sendJson(res, 200, adminAccountsPayload());
+  }
+
+  if (req.method === 'GET' && u.pathname === '/admin/api/billing') {
+    const limit = clampInt(u.searchParams.get('limit'), 100, 1, 1000);
+    const rows = filterLedger({ userId: u.searchParams.get('userId') || '', days: Number(u.searchParams.get('days')) || 0 });
+    return sendJson(res, 200, {
+      ok: true,
+      summary: adminBillingSummary(),
+      filtered: summarizeLedgerRows(rows),
+      total: rows.length,
+      records: rows.slice(0, limit),
+      pricing: publicPricing(),
+    });
   }
 
   if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -1360,7 +1664,9 @@ async function handleAdminApi(req, res, u) {
       const idx = accounts.users.findIndex((u) => u.id === userId);
       if (idx < 0) return sendJson(res, 404, { error: { message: '账号不存在' } });
       accounts.users.splice(idx, 1);
+      for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === body.userId) ledger.splice(i, 1);
       saveAccountsNow();
+      saveLedgerNow();
       return sendJson(res, 200, adminAccountsPayload());
     }
 
@@ -1380,6 +1686,47 @@ async function handleAdminApi(req, res, u) {
       callSeq = 0;
       saveCallLogSoon();
       return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'pricing/save') {
+      const p = config.pricing || (config.pricing = normalizePricing(null));
+      if (body.currency !== undefined) {
+        const c = String(body.currency).toUpperCase();
+        if (c !== 'CNY' && c !== 'USD' && c !== '¥' && c !== '$') return sendJson(res, 400, { error: { message: 'currency 只支持 CNY（¥）或 USD（$）' } });
+        p.currency = (c === 'USD' || c === '$') ? 'USD' : 'CNY';
+      }
+      for (const k of ['defaultInput', 'defaultOutput', 'defaultPerCall']) {
+        if (body[k] === undefined) continue;
+        const v = nonNegRate(body[k], -1);
+        if (Number.isNaN(v)) return sendJson(res, 400, { error: { message: `${k} 必须是大于等于 0 的数字` } });
+        p[k] = v;
+      }
+      if (body.rates !== undefined) {
+        if (!body.rates || typeof body.rates !== 'object' || Array.isArray(body.rates)) {
+          return sendJson(res, 400, { error: { message: 'rates 必须是对象' } });
+        }
+        const nextModels = {};
+        for (const [id, r] of Object.entries(body.rates)) {
+          if (!id || id.length > 200 || r === null) continue;
+          if (typeof r !== 'object') return sendJson(res, 400, { error: { message: `模型 ${id} 的费率格式不正确` } });
+          const input = nonNegRate(r.input, NaN), output = nonNegRate(r.output, NaN), perCall = nonNegRate(r.perCall, 0);
+          if ([input, output, perCall].some(Number.isNaN)) return sendJson(res, 400, { error: { message: `模型 ${id} 的费率必须是大于等于 0 的数字` } });
+          nextModels[id] = { input, output, perCall };
+        }
+        p.models = nextModels;
+      }
+      saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'account/usage/reset') {
+      const user = findAccountById(String(body.userId || ''));
+      if (!user) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      user.usage = normalizeUserUsage(null);
+      for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === user.id) ledger.splice(i, 1);
+      saveAccountsNow();
+      saveLedgerNow();
+      return sendJson(res, 200, adminAccountsPayload());
     }
 
     if (action === 'abuse/settings') {
@@ -1462,10 +1809,52 @@ async function handleAdminApi(req, res, u) {
 async function handleAccountApi(req, res, u) {
   const p = u.pathname;
 
+  if (req.method === 'GET' && p === '/account/api/pricing') {
+    return sendJson(res, 200, { ok: true, pricing: publicPricing() });
+  }
+
   if (req.method === 'GET' && p === '/account/api/me') {
     const user = currentAccount(req);
     if (!user) return sendJson(res, 401, { error: { message: '未登录' }, allowRegistration: registrationOpen() });
-    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), allowRegistration: registrationOpen() });
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() });
+  }
+
+  if (req.method === 'GET' && p === '/account/api/billing') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    const daysRaw = u.searchParams.get('days');
+    const days = daysRaw === null || daysRaw === '' ? 30 : Math.max(0, Math.min(3650, Number(daysRaw) || 0));
+    const model = (u.searchParams.get('model') || '').slice(0, 200);
+    const rows = filterLedger({ userId: user.id, days, model });
+    if (u.searchParams.get('format') === 'csv') {
+      const head = ['时间', '计费模型', '请求模型', '密钥掩码', '输入Token', '输出Token', '总Token', '输入单价(每百万Token)', '输出单价(每百万Token)', '按次费用', '本次费用', '币种', 'HTTP状态', '耗时(ms)'];
+      const escCsv = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+      const lines = [head.map(escCsv).join(',')];
+      const curSym = currencySymbol((config.pricing && config.pricing.currency) || 'CNY');
+      for (const r of rows.slice(0, 10000)) {
+        const t = r.tokens || {};
+        lines.push([
+          new Date(r.ts + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' '),
+          r.model, r.requestedModel, r.keyMask || '', t.input || 0, t.output || 0, t.total || (t.input || 0) + (t.output || 0),
+          (r.rates && r.rates.input) || 0, (r.rates && r.rates.output) || 0, (r.rates && r.rates.perCall) || 0,
+          Number(r.cost || 0).toFixed(8).replace(/\.?0+$/, '') || '0', curSym, r.status, r.ms || 0,
+        ].map(escCsv).join(','));
+      }
+      const csv = '\uFEFF' + lines.join('\r\n');
+      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="astra-billing.csv"', ...CORS });
+      return res.end(csv);
+    }
+    const limit = clampInt(u.searchParams.get('limit'), 20, 1, 200);
+    const offset = clampInt(u.searchParams.get('offset'), 0, 0, 10000000);
+    return sendJson(res, 200, {
+      ok: true,
+      currency: (config.pricing && config.pricing.currency) || 'CNY',
+      currencySymbol: currencySymbol((config.pricing && config.pricing.currency) || 'CNY'),
+      summary: summarizeLedgerRows(rows),
+      records: rows.slice(offset, offset + limit),
+      total: rows.length, offset, limit,
+      pricing: publicPricing(),
+    });
   }
 
   if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -1528,7 +1917,7 @@ async function handleAccountApi(req, res, u) {
       'set-cookie': sessionCookieHeader(req, signSession(user.id, exp), Math.floor(SESSION_TTL_MS / 1000)),
       ...CORS,
     });
-    return res.end(JSON.stringify({ ok: true, user: publicAccount(user), usage: accountUsage(user), allowRegistration: registrationOpen() }));
+    return res.end(JSON.stringify({ ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() }));
   }
 
   if (action === 'logout') {
@@ -1549,6 +1938,18 @@ async function handleAccountApi(req, res, u) {
     const issued = issueAccountKey(user, String(body.name || '').trim().slice(0, 32));
     saveAccountsNow();
     return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), createdKey: createdKeyOut(issued) });
+  }
+
+  if (action === 'password') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    const curPw = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPw = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!verifyPassword(curPw, user.passwordHash)) return sendJson(res, 403, { error: { message: '当前密码不正确' } });
+    if (newPw.trim().length < 6 || newPw.length > 128) return sendJson(res, 400, { error: { message: '新密码长度需为 6-128 位' } });
+    user.passwordHash = hashPassword(newPw);
+    saveAccountsNow();
+    return sendJson(res, 200, { ok: true, message: '密码已更新' });
   }
 
   if (action === 'keys/revoke') {
@@ -1913,14 +2314,16 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
       res.flushHeaders();
     }
     let sseTail = '';
+    const sseDecoder = new TextDecoder('utf-8');
     try {
       if (r.body) {
         for await (const chunk of r.body) {
           if (res.writableEnded) break;
           res.write(chunk);
-          sseTail = (sseTail + chunk.toString('utf8')).slice(-65536);
+          sseTail = (sseTail + sseDecoder.decode(chunk, { stream: true })).slice(-65536);
         }
       }
+      sseTail = (sseTail + sseDecoder.decode()).slice(-65536);
     } catch {}
     try { res.end(); } catch {}
     return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream', usage: usageFromText(sseTail) };
@@ -2028,8 +2431,13 @@ async function trySource(source, ctx) {
   const started = Date.now();
   try {
     let bodyToSend = rawBody;
-    if (source.model && payload && source.model !== payload.model) {
-      bodyToSend = Buffer.from(JSON.stringify({ ...payload, model: source.model }));
+    const needMap = !!(source.model && payload && source.model !== payload.model);
+    const needUsageOpt = !!(isStreamReq && pathname.endsWith('/chat/completions') && payload && !(payload.stream_options && payload.stream_options.include_usage === true));
+    if (needMap || needUsageOpt) {
+      const outP = { ...payload };
+      if (needMap) outP.model = source.model;
+      if (needUsageOpt) outP.stream_options = { ...(payload.stream_options || {}), include_usage: true };
+      bodyToSend = Buffer.from(JSON.stringify(outP));
     }
     const url = joinUpstreamUrl(source.baseUrl, pathname, search);
     const headers = { 'content-type': 'application/json', accept: req.headers.accept || '*/*' };
@@ -2044,7 +2452,15 @@ async function trySource(source, ctx) {
     Object.assign(headers, sourceHeaders(source));
     if (source.apiKey) headers.authorization = `Bearer ${source.apiKey}`;
 
-    const r = await fetch(url, { method: 'POST', headers, body: bodyToSend, signal: ac.signal });
+    let r = await fetch(url, { method: 'POST', headers, body: bodyToSend, signal: ac.signal });
+    if (needUsageOpt && r.status === 400) {
+      const peek = await r.clone().text().catch(() => '');
+      if (/stream_options|include_usage/i.test(peek)) {
+        const outP = { ...payload };
+        if (source.model) outP.model = source.model;
+        r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(outP), signal: ac.signal });
+      }
+    }
 
     // 客户端自身错误：原样透传，不切换、也不记失败
     if ([400, 413, 415, 422].includes(r.status)) {
@@ -2096,14 +2512,16 @@ async function trySource(source, ctx) {
           res.flushHeaders();
         }
         let sseTail = '';
+        const sseDecoder = new TextDecoder('utf-8');
         try {
           if (r.body) {
             for await (const chunk of r.body) {
               if (res.writableEnded) break;
               res.write(chunk);
-              sseTail = (sseTail + chunk.toString('utf8')).slice(-65536);
+              sseTail = (sseTail + sseDecoder.decode(chunk, { stream: true })).slice(-65536);
             }
           }
+          sseTail = (sseTail + sseDecoder.decode()).slice(-65536);
         } catch (e) {
           // 流已经开始，无法切换；直接收尾
         }
@@ -2390,6 +2808,7 @@ const server = http.createServer(async (req, res) => {
         models: listedModelIds(),
         sources: enabled.reduce((n, m) => n + m.sources.filter((s) => s.enabled !== false).length, 0),
         registration: registrationOpen(),
+        pricing: publicPricing(),
         admin: '/admin',
       });
     }
