@@ -2462,6 +2462,11 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
     return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream', usage: usageFromText(sseTail) };
   }
   const text = await r.text();
+  let respObj = null;
+  try { respObj = JSON.parse(text); } catch {}
+  if (respObj && respObj.error) {
+    return { fail: true, status: r.status || 502, error: `Responses 重试错误: ${JSON.stringify(respObj.error).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: false };
+  }
   if (!res.headersSent) {
     res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), ...CORS });
     res.end(text);
@@ -2552,6 +2557,7 @@ async function trySourceViaResponses(source, ctx) {
 //       { fail:true, error, status } 表示这个源不可用，可以换下一个
 async function trySource(source, ctx) {
   const { pathname, search, rawBody, payload, req, res } = ctx;
+  const auto = ctx.auto === true;
   const ac = new AbortController();
   let timedOut = false;
   let clientClosed = false;
@@ -2610,28 +2616,29 @@ async function trySource(source, ctx) {
       if (endpointDisabled) {
         // 该源已停用 /v1/chat/completions：若客户端调用的正是 chat/completions，自动改用 Responses API 桥接再试一次
         if (pathname.endsWith('/chat/completions')) {
-          const bridged = await trySourceViaResponses(source, { payload, req, res, ac });
+          const bridged = await trySourceViaResponses(source, { payload, req, res, ac, auto });
           clearTimeout(timer);
           return bridged;
         }
-        if (pathname.endsWith('/responses')) {
-          const bridged = await trySourceChatForResponses(source, { payload, req, res, ac });
-          clearTimeout(timer);
-          return bridged;
-        }
+        // /responses 请求却收到「chat/completions 已停用」属于源侧接口不匹配，判定该源失败、切换下一个源
         clearTimeout(timer);
-        return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+        return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: false };
       }
       if (pathname.endsWith('/responses') && isResponsesEndpointUnsupported(r.status, text)) {
-        const bridged = await trySourceChatForResponses(source, { payload, req, res, ac });
+        const bridged = await trySourceChatForResponses(source, { payload, req, res, ac, auto });
         clearTimeout(timer);
         return bridged;
       }
       // 星驰对非流式 /v1/responses 回 400 upstream_error：改用最新 Codex CLI 身份头 + 强制流式重试
       if (pathname.endsWith('/responses') && errorType === 'upstream_error') {
-        const retried = await tryResponsesWithCodexIdentity(source, { payload, req, res, ac });
+        const retried = await tryResponsesWithCodexIdentity(source, { payload, req, res, ac, auto });
         clearTimeout(timer);
         return retried;
+      }
+      // 自动档 auto：候选源/模型都是代选的，源侧 4xx 不能当成客户端错误透传，直接记失败并尝试下一个候选
+      if (auto) {
+        clearTimeout(timer);
+        return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: false };
       }
       const ct = r.headers.get('content-type') || 'application/json; charset=utf-8';
       if (!res.headersSent) {
@@ -3486,6 +3493,10 @@ async function trySourceChatForResponses(source, ctx) {
   if (r.status === 429 || r.status >= 500) {
     return { fail: true, status: r.status, error: 'chat bridge HTTP ' + r.status + ': ' + String(errText).replace(/\s+/g, ' ').slice(0, 180), retryable: isRetryableUpstream(r.status, errText) };
   }
+  // 自动档 auto：源侧 4xx 不能当成客户端错误透传，记失败后继续尝试下一个候选
+  if (ctx.auto === true) {
+    return { fail: true, status: r.status, error: 'chat bridge HTTP ' + r.status + ': ' + String(errText).replace(/\s+/g, ' ').slice(0, 180), retryable: false };
+  }
   if (!res.headersSent) {
     res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', ...CORS });
   }
@@ -3990,7 +4001,7 @@ async function handleProxy(req, res, u, access) {
     statIncInflight(src.id, 1);
     try {
       for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt++) {
-        r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res });
+        r = await trySource(src, { pathname: u.pathname, search: u.search, rawBody, payload, req, res, auto: isAuto });
         if (r.done || r.clientClosed || !r.retryable || attempt >= SOURCE_RETRY_ATTEMPTS || res.headersSent) break;
         console.log(`[astra-relay] retry ${m.id}/${src.name || src.id} ${attempt + 1}/${SOURCE_RETRY_ATTEMPTS} after transient error: ${String(r.error || '').slice(0, 140)}`);
         await sleep(SOURCE_RETRY_DELAY_MS * attempt);
