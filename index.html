@@ -618,8 +618,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             <span id="modelCountLabel">—</span>
             <span class="pill gray" id="currencyBadge">币种 CNY</span>
             <div class="seg" role="group" aria-label="模型显示方式">
-              <button class="seg-btn active" type="button" data-model-mode="grid" aria-pressed="true">大图</button>
-              <button class="seg-btn" type="button" data-model-mode="detail" aria-pressed="false">详情</button>
+              <button class="seg-btn" type="button" data-model-mode="grid" aria-pressed="false">大图</button>
+              <button class="seg-btn active" type="button" data-model-mode="detail" aria-pressed="true">详情</button>
             </div>
           </div>
         </div>
@@ -1186,7 +1186,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     agentShowKey: false,
     agentScripts: {},
     model: 'auto',
-    modelView: 'grid',
+    modelView: 'detail',
     key: '',
     activeKeyId: '',
     savedTokens: {},
@@ -1770,7 +1770,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   function rateText(v, free) { return free ? '<span style="color:var(--green)">免费</span>' : curSym() + fmtRate(v); }
   function setModelView(mode, persist) {
     state.modelView = mode === 'detail' ? 'detail' : 'grid';
-    if (persist) writeStore('astra_relay_models_view', state.modelView);
+    if (persist) writeStore('astra_relay_models_view_v2', state.modelView);
     document.querySelectorAll('[data-model-mode]').forEach((b) => {
       const on = b.dataset.modelMode === state.modelView;
       b.classList.toggle('active', on);
@@ -2899,7 +2899,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     state.paymentReturnOrderNo = /^[A-Za-z0-9_-]{1,120}$/.test(paymentRef) ? paymentRef : '';
     state.deviceId = getDeviceId();
     state.model = readStore(STORE_MODEL) || 'auto';
-    state.modelView = readStore('astra_relay_models_view') === 'detail' ? 'detail' : 'grid';
+    state.modelView = readStore('astra_relay_models_view_v2') === 'grid' ? 'grid' : 'detail';
     state.key = readStore(STORE_KEY) || '';
     state.activeKeyId = readStore(STORE_KEY_ID) || '';
     let initialView = location.hash ? location.hash.replace('#', '') : '';
