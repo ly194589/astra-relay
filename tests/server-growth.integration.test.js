@@ -257,4 +257,10 @@ test('email verification registers one account and signed mPay callbacks credit 
   assert.equal(wallet.pending, 3.5);
   const order = growthPayload.orders.find((entry) => entry.outTradeNo === recharge.json.outTradeNo);
   assert.equal(order.state, 'paid');
+
+  const currencySwitch = await postJson(`${app}/admin/api/pricing/save`, { currency: 'USD' }, adminHeaders);
+  assert.equal(currencySwitch.response.status, 409, currencySwitch.text);
+  assert.match(currencySwitch.json.error.message, /CNY 奖励金/);
+  const deleteFundedAccount = await postJson(`${app}/admin/api/account/delete`, { userId: user.id }, adminHeaders);
+  assert.equal(deleteFundedAccount.response.status, 409, deleteFundedAccount.text);
 });

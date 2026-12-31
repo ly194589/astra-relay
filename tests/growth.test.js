@@ -199,6 +199,23 @@ test('risk-blocked inviters do not receive invite rewards', () => {
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
+test('retired inviters stop accepting new referrals and do not receive late invite rewards', () => {
+  const f = fixture();
+  const { store } = f;
+  const inviteCode = store.summary('retired-inviter').invite.code;
+  store.linkInvitee('existing-invitee', inviteCode);
+  assert.equal(store.retireAccount('retired-inviter'), true);
+  assert.equal(store.accountByCode(inviteCode), '');
+  assert.equal(store.linkInvitee('new-invitee', inviteCode), false);
+  assert.equal(store.markFirstSuccessfulCall('existing-invitee', identity('', 'existing-invitee-device')), true);
+  assert.equal(store.summary('retired-inviter').wallet.available, 0);
+  assert.equal(store.summary('existing-invitee').wallet.available, 2);
+  const reloaded = new GrowthStore(path.join(f.directory, 'growth.json'), { now: f.now });
+  assert.equal(reloaded.accountByCode(inviteCode), '');
+  assert.ok(reloaded.data.accounts['retired-inviter'].deletedAt);
+  fs.rmSync(f.directory, { recursive: true, force: true });
+});
+
 test('order retention keeps pending orders and refuses to evict them at capacity', () => {
   const f = fixture();
   const { store } = f;

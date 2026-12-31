@@ -27,7 +27,7 @@ class SmtpChannel {
     this.waiters = [];
     this.failure = null;
     this.onData = (chunk) => {
-      this.buffer += chunk;
+      this.buffer += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk;
       if (this.buffer.length > 65536) this.socket.destroy(new Error('SMTP reply too large'));
       else this.flush();
     };
@@ -37,7 +37,6 @@ class SmtpChannel {
   }
   attach(socket) {
     this.socket = socket;
-    socket.setEncoding('utf8');
     socket.on('data', this.onData);
     socket.on('error', this.onError);
     socket.on('close', this.onClose);

@@ -110,7 +110,19 @@ export class GrowthStore {
   accountByCode(code) {
     const normalized = String(code || '').trim().toUpperCase();
     if (!/^[A-F0-9]{10}$/.test(normalized)) return '';
-    return Object.entries(this.data.accounts).find(([, a]) => a && a.inviteCode === normalized)?.[0] || '';
+    return Object.entries(this.data.accounts).find(([, a]) => a && !a.deletedAt && a.inviteCode === normalized)?.[0] || '';
+  }
+
+  retireAccount(userId) {
+    const id = String(userId || '');
+    if (!id) throw new TypeError('userId required');
+    return this.commitMutation(() => {
+      const account = this.ensure(id);
+      if (account.deletedAt) return { value: false, changed: false };
+      account.deletedAt = this.now();
+      account.riskBlocked = true;
+      return { value: true };
+    }, { accountIds: [id] });
   }
 
   isBlacklisted({ email = '', username = '', ip = '' } = {}) {
@@ -235,7 +247,8 @@ export class GrowthStore {
         const start = dayFloor(now);
         this.data.inviteEvents = this.data.inviteEvents.filter((e) => e.ts >= now - 45 * DAY);
         const count = this.data.inviteEvents.filter((e) => e.inviterId === inviterId && e.ts >= start).length;
-        if (count < this.dailyInviteLimit && !this.ensure(inviterId).riskBlocked) {
+        const inviter = this.data.accounts[inviterId];
+        if (count < this.dailyInviteLimit && inviter && !inviter.deletedAt && !inviter.riskBlocked) {
           this.createEntry(userId, { amount: 1, kind: 'invite', title: '邀请好友奖励', expiresAt: now + 14 * DAY, idempotencyKey: `invitee:${userId}` });
           this.createEntry(inviterId, { amount: 1, kind: 'invite', title: '好友邀请奖励', expiresAt: now + 14 * DAY, idempotencyKey: `inviter:${userId}` });
           this.ensure(inviterId).completedInvites++;

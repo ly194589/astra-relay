@@ -1929,12 +1929,24 @@ async function handleAdminApi(req, res, u) {
       const idx = accounts.users.findIndex((u) => u.id === userId);
       if (idx < 0) return sendJson(res, 404, { error: { message: '账号不存在' } });
       const wallet = growthStore.summary(userId).wallet;
-      const pendingRecharge = growthStore.data.orders.some((order) => order.userId === userId && order.state === 'pending');
-      if (wallet.available > 0 || wallet.pending > 0 || pendingRecharge) return sendJson(res, 409, { error: { message: '该账号有钱包余额、待到账奖励或待支付订单。请先完成退款/结算，或停用账号后再尝试删除' } });
+      const unresolvedRecharge = growthStore.data.orders.some((order) => order.userId === userId && ['pending', 'expired'].includes(order.state) && !order.paidAt);
+      if (wallet.available > 0 || wallet.pending > 0 || unresolvedRecharge) return sendJson(res, 409, { error: { message: '该账号有钱包余额、待到账奖励或尚未确认的充值订单。请先完成结算，或停用账号后再尝试删除' } });
+      const removedUser = accounts.users[idx];
+      const priorLedger = [...ledger];
       accounts.users.splice(idx, 1);
-      for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === body.userId) ledger.splice(i, 1);
-      saveAccountsNow();
-      saveLedgerNow();
+      for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === userId) ledger.splice(i, 1);
+      try {
+        saveAccountsNow();
+        saveLedgerNow();
+        growthStore.retireAccount(userId);
+      } catch (error) {
+        accounts.users.splice(Math.min(idx, accounts.users.length), 0, removedUser);
+        ledger.length = 0;
+        for (const entry of priorLedger) ledger.push(entry);
+        try { saveAccountsNow(); saveLedgerNow(); }
+        catch (rollbackError) { console.error('[astra-relay] account deletion rollback failed:', rollbackError); }
+        throw error;
+      }
       return sendJson(res, 200, adminAccountsPayload());
     }
 
@@ -1961,7 +1973,13 @@ async function handleAdminApi(req, res, u) {
       if (body.currency !== undefined) {
         const c = String(body.currency).toUpperCase();
         if (c !== 'CNY' && c !== 'USD' && c !== '¥' && c !== '$') return sendJson(res, 400, { error: { message: 'currency 只支持 CNY（¥）或 USD（$）' } });
-        p.currency = (c === 'USD' || c === '$') ? 'USD' : 'CNY';
+        const nextCurrency = (c === 'USD' || c === '$') ? 'USD' : 'CNY';
+        if (nextCurrency !== 'CNY') {
+          const now = Date.now();
+          const hasOutstandingCny = growthStore.data.entries.some((entry) => Number(entry.remaining) > 0 && (!Number(entry.expiresAt) || Number(entry.expiresAt) > now));
+          if (hasOutstandingCny) return sendJson(res, 409, { error: { message: '当前存在未使用或待到账的 CNY 奖励金，无法切换为 USD。请先用完或等待奖励过期后再切换' } });
+        }
+        p.currency = nextCurrency;
       }
       for (const k of ['defaultInput', 'defaultOutput', 'defaultPerCall']) {
         if (body[k] === undefined) continue;
