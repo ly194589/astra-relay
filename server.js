@@ -158,14 +158,23 @@ function resolveDataDir() {
 const DATA_DIR = resolveDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 
-// ---------------------------------------------------------------- Altare KV 云备份（节点丢失/换节点后自动恢复数据）
-// 把 /data 下的状态文件（配置、账号、账单、成长奖励、统计、调用记录、风控）同步到 Altare KV；
+// ---------------------------------------------------------------- Altare KV 云备份（节点丢失/换节点后恢复数据）
+// 把 /data 下的状态文件（配置、账号、账单、成长奖励、统计、调用记录、风控）备份到 Altare KV；
 // 启动时若本地文件缺失或比 KV 旧，则先从 KV 恢复，保证节点挂掉后重建仍能看到数据。
 const KV_URL = (process.env.KV_URL || 'https://kv.altare.global').trim().replace(/\/+$/, '');
 const KV_NAMESPACE = (process.env.KV_NAMESPACE || '').trim();
 const KV_TOKEN = (process.env.KV_TOKEN || '').trim();
 const KV_PREFIX = (process.env.KV_PREFIX || 'state').trim().replace(/^\/+|\/+$/g, '') || 'state';
 const KV_ENABLED = !!(KV_NAMESPACE && KV_TOKEN);
+if (KV_ENABLED) {
+  let kvUrl;
+  try { kvUrl = new URL(KV_URL); }
+  catch { throw new Error('[astra-relay] KV_URL 必须是有效的 HTTPS 地址'); }
+  const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (kvUrl.protocol !== 'https:' && !(kvUrl.protocol === 'http:' && loopbackHosts.has(kvUrl.hostname))) {
+    throw new Error('[astra-relay] KV_URL 必须使用 HTTPS（仅允许 loopback 测试使用 HTTP）');
+  }
+}
 const KV_STATE_FILES = ['config.json', 'users.json', 'ledger.json', 'growth.json', 'stats.json', 'calls.json', 'abuse.json'];
 const KV_SYNC_DEBOUNCE_MS = Math.max(1000, Number(process.env.KV_SYNC_DEBOUNCE_MS || 3000) || 3000);
 const KV_SYNC_MIN_INTERVAL_MS = Math.max(0, Number(process.env.KV_SYNC_MIN_INTERVAL_MS || 15000) || 15000);
@@ -181,11 +190,13 @@ const kvState = {
   pending: [],
 };
 const kvDirty = new Set();
+const kvDirtyVersions = new Map();
 let kvSyncTimer = null;
 let kvSyncRunning = null;
 let kvResyncQueued = false;
 let kvLastUploadAt = 0;
 let kvFailCount = 0;
+let kvRestoreReady = !KV_ENABLED;
 
 function kvUrlFor(suffix) {
   return `${KV_URL}/v1/ns/${encodeURIComponent(KV_NAMESPACE)}${suffix}`;
@@ -201,6 +212,7 @@ function storageStatus() {
     namespace: KV_NAMESPACE,
     prefix: KV_PREFIX,
     files: KV_STATE_FILES,
+    restoreReady: kvRestoreReady,
     lastSyncAt: kvState.lastSyncAt,
     lastSyncOkAt: kvState.lastSyncOkAt,
     lastRestoreAt: kvState.lastRestoreAt,
@@ -213,7 +225,9 @@ function storageStatus() {
 }
 
 async function kvRestoreOnStartup() {
-  if (!KV_ENABLED) return;
+  if (!KV_ENABLED) { kvRestoreReady = true; return true; }
+  kvRestoreReady = false;
+  let complete = true;
   const metaByName = new Map();
   try {
     const r = await fetch(kvUrlFor(`/keys?prefix=${encodeURIComponent(KV_PREFIX + '/')}&limit=100`), {
@@ -225,8 +239,8 @@ async function kvRestoreOnStartup() {
     for (const k of (j.keys || [])) if (k && typeof k.name === 'string') metaByName.set(k.name, k);
   } catch (e) {
     kvState.lastError = String((e && e.message) || e);
-    console.error('[astra-relay] KV 启动恢复失败（不影响启动）:', kvState.lastError);
-    return;
+    console.error('[astra-relay] KV 启动恢复失败:', kvState.lastError);
+    return false;
   }
   for (const file of KV_STATE_FILES) {
     const key = kvKeyOf(file);
@@ -236,13 +250,13 @@ async function kvRestoreOnStartup() {
     const meta = metaByName.get(key);
     if (!meta) {
       // KV 里还没有这个文件：把本地已有的数据补传上去
-      if (localMtime) kvDirty.add(file);
+      if (localMtime) queueKvDirty(file);
       continue;
     }
     const remoteSavedAt = Number(meta.metadata && meta.metadata.savedAt) || 0;
-    if (localMtime && remoteSavedAt && localMtime > remoteSavedAt) {
+    if (localMtime && (!remoteSavedAt || localMtime > remoteSavedAt)) {
       // 本地比云端新（例如上次退出前还没同步完）：保留本地并补传
-      kvDirty.add(file);
+      queueKvDirty(file);
       continue;
     }
     try {
@@ -259,19 +273,29 @@ async function kvRestoreOnStartup() {
       fs.renameSync(tmp, localFile);
       kvState.restored.push(file);
     } catch (e) {
+      complete = false;
       kvState.lastError = `恢复 ${file} 失败: ${String((e && e.message) || e)}`;
       console.error('[astra-relay]', kvState.lastError);
     }
   }
   kvState.lastRestoreAt = Date.now();
+  kvRestoreReady = complete;
+  if (complete) kvState.lastError = '';
   if (kvState.restored.length) {
     console.log(`[astra-relay] KV 已恢复状态文件: ${kvState.restored.join(', ')}`);
   }
+  return complete;
+}
+
+function queueKvDirty(file) {
+  if (!KV_ENABLED || !KV_STATE_FILES.includes(file)) return;
+  kvDirty.add(file);
+  kvDirtyVersions.set(file, (kvDirtyVersions.get(file) || 0) + 1);
 }
 
 function markKvDirty(file) {
+  queueKvDirty(file);
   if (!KV_ENABLED || !KV_STATE_FILES.includes(file)) return;
-  kvDirty.add(file);
   scheduleKvSync();
 }
 
@@ -288,11 +312,13 @@ function scheduleKvSync(delayMs) {
 
 async function syncStateToKv(force) {
   if (!KV_ENABLED) return { ok: false, error: 'KV 未配置（缺少 KV_NAMESPACE / KV_TOKEN）', storage: storageStatus() };
+  if (!kvRestoreReady) return { ok: false, error: 'KV 启动恢复尚未完成，已阻止写入以保护云端备份。请恢复 KV 连接后重启服务', storage: storageStatus() };
   if (kvSyncRunning) {
     kvResyncQueued = true;
     return kvSyncRunning;
   }
   const files = force ? KV_STATE_FILES.slice() : [...kvDirty];
+  const fileVersions = new Map(files.map((file) => [file, kvDirtyVersions.get(file) || 0]));
   if (!files.length) return { ok: true, skipped: true, storage: storageStatus() };
   const wait = force ? 0 : (kvLastUploadAt + KV_SYNC_MIN_INTERVAL_MS - Date.now());
   if (wait > 0) {
@@ -312,7 +338,12 @@ async function syncStateToKv(force) {
         items.push({ key: kvKeyOf(file), value: content, metadata: { savedAt: Math.round(st.mtimeMs) } });
       }
       if (!items.length) {
-        for (const f of files) kvDirty.delete(f);
+        for (const f of files) {
+          if ((kvDirtyVersions.get(f) || 0) === fileVersions.get(f)) {
+            kvDirty.delete(f);
+            kvDirtyVersions.delete(f);
+          }
+        }
         return { ok: true, empty: true, storage: storageStatus() };
       }
       const r = await fetch(kvUrlFor('/bulk'), {
@@ -329,7 +360,12 @@ async function syncStateToKv(force) {
         throw new Error('KV 部分键写入失败: ' + j.unsuccessful_keys.join(', '));
       }
       const uploaded = new Set(items.map((it) => it.key));
-      for (const f of files) if (uploaded.has(kvKeyOf(f))) kvDirty.delete(f);
+      for (const f of files) {
+        if (uploaded.has(kvKeyOf(f)) && (kvDirtyVersions.get(f) || 0) === fileVersions.get(f)) {
+          kvDirty.delete(f);
+          kvDirtyVersions.delete(f);
+        }
+      }
       kvLastUploadAt = Date.now();
       kvState.lastSyncAt = kvLastUploadAt;
       kvState.lastSyncOkAt = kvLastUploadAt;
@@ -361,7 +397,10 @@ async function syncStateToKv(force) {
   }
 }
 
-await kvRestoreOnStartup();
+const kvRestored = await kvRestoreOnStartup();
+if (KV_ENABLED && !kvRestored) {
+  throw new Error('[astra-relay] KV 启动恢复未完成，服务已停止以免将空白或过期数据覆盖云端备份');
+}
 if (KV_ENABLED) {
   console.log(`[astra-relay] KV 云备份已启用: ${KV_URL} ns=${KV_NAMESPACE} prefix=${KV_PREFIX}`);
   scheduleKvSync(4000);

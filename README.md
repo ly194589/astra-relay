@@ -26,7 +26,7 @@
 - **调用记录**：记录每次 `/v1` 请求的时间、状态、模型/源、Key 掩码、来源 IP、耗时、Token 和错误摘要（不保存对话内容和完整 Key），后台「调用记录」页支持按状态/关键词筛选、清空；持久化到 `<DATA_DIR>/calls.json`（最多保留 2000 条，可用 `CALL_LOG_MAX` 调整）
 - **防恶意调用**：按客户端 Key / 来源 IP 的每分钟限流 + 最大并发限制，支持封禁 IP / Key（立即返回 403 `blocked_ip` / `blocked_key`）并在后台一键解封；默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），后台修改立即生效并持久化到 `<DATA_DIR>/abuse.json`
 - 数据持久化：`<DATA_DIR>/config.json`（模型与源）、`users.json`（账号与密钥）、`growth.json`（邀请、奖励与充值订单）、`ledger.json`（账单）、`stats.json`、`calls.json`、`abuse.json`
-- **Altare KV 云备份**：配置 `KV_URL` / `KV_NAMESPACE` / `KV_TOKEN` 后，上述状态文件在每次修改后自动同步到 Altare KV（全局多节点复制）；启动时若本地数据缺失或比云端旧会自动从 KV 恢复，节点挂掉重建/换节点后仍可看到数据。后台可用 `GET /admin/api/storage` 查看同步状态、`POST /admin/api/storage/sync` 手动全量同步
+- **Altare KV 云备份**：配置 `KV_URL` / `KV_NAMESPACE` / `KV_TOKEN` 后，上述状态文件在修改后自动备份到 Altare KV；启动时会从 KV 恢复缺失或较旧的本地文件。若 KV 恢复校验失败，服务会停止启动以保护云端备份。该备份适用于节点重建和单活动写入实例，多活动副本之间尚无冲突锁或合并能力。后台可用 `GET /admin/api/storage` 查看同步状态、`POST /admin/api/storage/sync` 手动全量同步
 
 ## 环境变量
 
