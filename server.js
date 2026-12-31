@@ -11,6 +11,7 @@
 //   POST /admin/api/login           { password }
 //   GET  /admin/api/state
 //   POST /admin/api/model/add       { id }
+//   POST /admin/api/model/merge     { fromId, toId }（源合并到 toId 并保留 fromId 为兼容别名）
 //   POST /admin/api/model/update    { id, enabled }
 //   POST /admin/api/model/delete    { id }
 //   POST /admin/api/source/add      { modelId, name, baseUrl, apiKey, model }
@@ -172,6 +173,7 @@ function loadConfig() {
     const j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
     if (j && Array.isArray(j.models)) {
       j.clientKeys = Array.isArray(j.clientKeys) ? j.clientKeys : [];
+      j.modelAliases = (j.modelAliases && typeof j.modelAliases === 'object' && !Array.isArray(j.modelAliases)) ? j.modelAliases : {};
       for (const m of j.models) {
         m.id = String(m.id || '');
         m.enabled = m.enabled !== false;
@@ -810,7 +812,18 @@ function adminState() {
 }
 
 function findModel(id) {
-  return config.models.find((m) => m.id === id);
+  let key = String(id || '');
+  const seen = new Set();
+  for (let i = 0; i < 20; i++) {
+    const m = config.models.find((x) => x.id === key);
+    if (m) return m;
+    if (!key || seen.has(key)) return null;
+    seen.add(key);
+    const next = config.modelAliases && config.modelAliases[key];
+    if (!next) return null;
+    key = String(next);
+  }
+  return null;
 }
 
 function findSource(modelId, sourceId) {
@@ -893,6 +906,34 @@ async function handleAdminApi(req, res, u) {
       if (!m) return sendJson(res, 404, { error: { message: '模型不存在' } });
       if (typeof body.enabled === 'boolean') m.enabled = body.enabled;
       saveConfig();
+      return sendJson(res, 200, adminState());
+    }
+
+    if (action === 'model/merge') {
+      const fromId = String(body.fromId || '');
+      const toId = String(body.toId || '');
+      if (!fromId || !toId || fromId === toId) return sendJson(res, 400, { error: { message: '需要 fromId 和 toId，且二者不能相同' } });
+      const fi = config.models.findIndex((m) => m.id === fromId);
+      const ti = config.models.findIndex((m) => m.id === toId);
+      if (fi < 0) return sendJson(res, 404, { error: { message: `模型 "${fromId}" 不存在` } });
+      if (ti < 0) return sendJson(res, 404, { error: { message: `模型 "${toId}" 不存在` } });
+      const from = config.models[fi];
+      const to = config.models[ti];
+      const keyOf = (s) => JSON.stringify([String(s.baseUrl || ''), String(s.model || ''), String(s.apiKey || ''), sourceHeaders(s)]);
+      const seen = new Set(to.sources.map(keyOf));
+      for (const s of from.sources) {
+        const k = keyOf(s);
+        if (seen.has(k)) { srcState.delete(s.id); srcStats.delete(s.id); }
+        else { seen.add(k); to.sources.push(s); }
+      }
+      config.models.splice(fi, 1);
+      if (!config.modelAliases || typeof config.modelAliases !== 'object' || Array.isArray(config.modelAliases)) config.modelAliases = {};
+      config.modelAliases[fromId] = toId;
+      for (const k of Object.keys(config.modelAliases)) {
+        if (config.modelAliases[k] === fromId) config.modelAliases[k] = toId;
+      }
+      saveConfig();
+      saveStatsSoon();
       return sendJson(res, 200, adminState());
     }
 
