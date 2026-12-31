@@ -312,7 +312,7 @@ button { color: inherit; }
 .footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .footer-inner a { color: var(--muted); } .footer-inner a:hover { color: var(--text); }
 .modal { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: rgba(3,6,13,.72); backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); }
-.modal-card { width: min(100%, 460px); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: linear-gradient(160deg, #131c35, #0b1224); padding: 24px; box-shadow: 0 30px 90px -20px rgba(0,0,0,.95); }
+.modal-card { width: min(100%, 480px); max-height: calc(100vh - 40px); overflow-y: auto; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: linear-gradient(160deg, #131c35, #0b1224); padding: 24px; box-shadow: 0 30px 90px -20px rgba(0,0,0,.95); }
 .modal-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .modal-icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; border: 1px solid rgba(124,140,255,.32); background: rgba(124,140,255,.12); }
 .modal-icon svg { width: 19px; height: 19px; }
@@ -333,6 +333,50 @@ button { color: inherit; }
 .modal-actions .btn { flex: 1; padding: 10px 14px; }
 .modal-actions .btn.ghost { flex: 0 0 auto; color: var(--muted); font-weight: 500; }
 .modal-hint { margin-top: 14px !important; color: var(--faint) !important; font-size: 11.5px !important; line-height: 1.65 !important; }
+.modal-tabs { display: flex; gap: 5px; margin-top: 12px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: rgba(5,9,19,.42); }
+.modal-tab { flex: 1; border: 0; background: transparent; color: var(--muted); padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+.modal-tab:hover { color: var(--text); }
+.modal-tab.active { color: #e4e9ff; background: rgba(124,140,255,.17); box-shadow: inset 0 0 0 1px rgba(124,140,255,.32); }
+.modal-desc { margin: 13px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.auth-switch { display: flex; gap: 4px; margin-top: 14px; padding: 3px; border-radius: 9px; background: rgba(255,255,255,.035); width: fit-content; }
+.auth-switch button { border: 0; background: transparent; color: var(--muted); border-radius: 7px; padding: 5px 14px; font-size: 12px; cursor: pointer; }
+.auth-switch button.active { background: rgba(124,140,255,.18); color: #e4e9ff; font-weight: 600; }
+.field { margin-top: 12px; }
+.field label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 11.5px; }
+.field input { width: 100%; border: 1px solid var(--line-strong); background: rgba(5,9,19,.55); border-radius: 10px; padding: 9px 11px; color: var(--text); font-size: 13px; outline: 0; }
+.field input:focus { border-color: rgba(124,140,255,.6); box-shadow: 0 0 0 3px rgba(124,140,255,.1); }
+.btn.block { width: 100%; margin-top: 14px; }
+.btn.small { padding: 7px 11px; font-size: 12px; border-radius: 9px; }
+.btn.danger-ghost { color: #fda4af; border-color: rgba(253,164,175,.28); }
+.btn.danger-ghost:hover { border-color: rgba(253,164,175,.55); background: rgba(253,164,175,.08); }
+.account-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-top: 15px; }
+.account-name { font-size: 18px; font-weight: 700; letter-spacing: -.01em; word-break: break-all; }
+.account-sub { color: var(--muted); font-size: 11.5px; margin-top: 3px; line-height: 1.55; }
+.account-usage { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.usage-chip { border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 11.5px; color: var(--muted); background: rgba(255,255,255,.02); }
+.usage-chip b { color: var(--text); font-weight: 600; margin-left: 4px; }
+.key-reveal { margin-top: 14px; border: 1px solid rgba(74,222,128,.35); background: rgba(74,222,128,.07); border-radius: 12px; padding: 12px; }
+.key-reveal-title { color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 7px; line-height: 1.5; }
+.key-reveal-row { display: flex; gap: 6px; align-items: stretch; }
+.key-reveal-code { flex: 1; min-width: 0; display: flex; align-items: center; padding: 8px 10px; background: rgba(5,9,19,.65); border: 1px solid var(--line); border-radius: 9px; color: #dbe4ff; font: 11.5px/1.55 var(--font-mono); word-break: break-all; }
+.key-reveal-row .btn { flex: none; padding: 7px 10px; font-size: 12px; }
+.key-reveal-note { color: var(--faint); font-size: 11px; margin-top: 7px; line-height: 1.55; }
+.account-section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 17px; }
+.account-section-head h4 { margin: 0; font-size: 13px; font-weight: 650; }
+.account-key-count { color: var(--faint); font-size: 11px; }
+.key-create-row { display: flex; gap: 7px; margin-top: 9px; }
+.key-create-row input { flex: 1; min-width: 0; border: 1px solid var(--line-strong); background: rgba(5,9,19,.55); border-radius: 9px; padding: 8px 10px; color: var(--text); font-size: 12.5px; outline: 0; }
+.key-create-row input:focus { border-color: rgba(124,140,255,.6); }
+.key-create-row .btn { flex: none; padding: 8px 11px; font-size: 12px; }
+.account-keys { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; max-height: 220px; overflow-y: auto; }
+.account-key { border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.025); padding: 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.account-key-main { min-width: 0; }
+.account-key-name { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.account-key-mask { color: #b8c5e8; font: 11px/1.5 var(--font-mono); word-break: break-all; margin-top: 2px; }
+.account-key-meta { color: var(--faint); font-size: 10.5px; margin-top: 2px; }
+.active-key-tag { color: #86efac; border: 1px solid rgba(74,222,128,.3); background: rgba(74,222,128,.08); border-radius: 999px; padding: 1px 6px; font-size: 10px; font-weight: 500; }
+.empty-keys { border: 1px dashed var(--line-strong); border-radius: 10px; padding: 14px 12px; text-align: center; color: var(--faint); font-size: 12px; line-height: 1.6; }
+.account-keys-note { color: var(--faint); font-size: 11.5px; line-height: 1.6; margin-top: 12px; }
 .toast { position: fixed; left: 50%; bottom: 24px; z-index: 80; transform: translate(-50%, 14px); opacity: 0; pointer-events: none; padding: 9px 15px; border-radius: 999px; border: 1px solid var(--line-strong); background: rgba(18,27,50,.96); color: #dbe4ff; font-size: 12.5px; box-shadow: 0 14px 40px -12px rgba(0,0,0,.8); transition: opacity .18s, transform .18s; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
@@ -533,7 +577,7 @@ button { color: inherit; }
             <div class="step-num">2</div>
             <div style="flex:1;min-width:0">
               <strong>设置 API Key</strong>
-              <p>使用提供的访问密钥，客户端会以 <code style="font-family:var(--font-mono);font-size:11.5px;color:#c5d1f4">Authorization: Bearer …</code> 发送。</p>
+              <p>在右上角注册 / 登录后创建个人 API 密钥，或使用站长发放的访问密钥；客户端会以 <code style="font-family:var(--font-mono);font-size:11.5px;color:#c5d1f4">Authorization: Bearer …</code> 发送。</p>
             </div>
           </div>
           <div class="step">
@@ -575,7 +619,7 @@ button { color: inherit; }
   </div>
 </footer>
 
-<!-- ===== 访问密钥弹窗 ===== -->
+<!-- ===== 账号与访问密钥弹窗 ===== -->
 <div class="modal hidden" id="keyModal" role="dialog" aria-modal="true" aria-labelledby="keyModalTitle">
   <div class="modal-card">
     <div class="modal-top">
@@ -586,20 +630,78 @@ button { color: inherit; }
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <h3 id="keyModalTitle">输入访问密钥</h3>
-    <p>使用站长提供的 API Key 解锁在线对话。密钥只保存在当前浏览器，不会发送给第三方。</p>
-    <div class="key-input-wrap">
-      <input id="keyInput" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" aria-label="访问密钥" />
-      <button class="key-eye" id="keyEye" type="button" aria-label="显示密钥">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.4"/></svg>
-      </button>
+    <h3 id="keyModalTitle">账号与访问密钥</h3>
+    <div class="modal-tabs" role="tablist" aria-label="账号与密钥">
+      <button class="modal-tab active" id="modalTabAccount" type="button" role="tab" data-modal-tab="account">账号</button>
+      <button class="modal-tab" id="modalTabKey" type="button" role="tab" data-modal-tab="key">访问密钥</button>
     </div>
-    <div class="modal-err" id="keyErr" role="alert"></div>
-    <div class="modal-actions">
-      <button class="btn ghost hidden" id="keyClearBtn" type="button">清除密钥</button>
-      <button class="btn primary" id="keySaveBtn" type="button">保存并验证</button>
+
+    <div id="paneAccount" role="tabpanel">
+      <div id="authLoggedOut">
+        <p class="modal-desc" id="authDesc">登录账号后可创建和管理自己的 API 密钥，也可以直接在页面里对话。</p>
+        <div class="auth-switch" id="authSwitch">
+          <button type="button" id="authModeLogin" class="active">登录</button>
+          <button type="button" id="authModeRegister">注册</button>
+        </div>
+        <div class="field">
+          <label for="authUsername">用户名</label>
+          <input id="authUsername" type="text" maxlength="24" placeholder="2-24 位字母、数字或中文" autocomplete="username" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label for="authPassword">密码</label>
+          <input id="authPassword" type="password" maxlength="128" placeholder="至少 6 位" autocomplete="current-password" />
+        </div>
+        <div class="modal-err" id="authErr" role="alert"></div>
+        <button class="btn primary block" id="authSubmitBtn" type="button">登录</button>
+        <p class="modal-hint" id="authHint">登录后可在「我的 API 密钥」中创建、撤销密钥；新密钥会自动设为当前对话密钥。</p>
+      </div>
+
+      <div id="authLoggedIn" class="hidden">
+        <div class="account-head">
+          <div>
+            <div class="account-name" id="accountName"></div>
+            <div class="account-sub" id="accountSub"></div>
+          </div>
+          <button class="btn small ghost" id="btnAccountLogout" type="button">退出登录</button>
+        </div>
+        <div class="account-usage" id="accountUsage"></div>
+        <div class="key-reveal hidden" id="keyReveal">
+          <div class="key-reveal-title">新密钥已生成 · 请立即复制保存（只显示这一次）</div>
+          <div class="key-reveal-row">
+            <div class="key-reveal-code"><span id="keyRevealValue"></span></div>
+            <button class="btn" id="keyRevealCopy" type="button">复制</button>
+          </div>
+          <div class="key-reveal-note">关闭或刷新后将无法再次查看完整密钥，请妥善保存，不要发给他人。</div>
+          <div style="margin-top:8px"><button class="btn small" id="keyRevealDismiss" type="button">我已保存</button></div>
+        </div>
+        <div class="account-section-head">
+          <h4>我的 API 密钥</h4>
+          <span class="account-key-count" id="accountKeyCount"></span>
+        </div>
+        <div class="key-create-row">
+          <input id="newKeyName" type="text" maxlength="32" placeholder="密钥名称，如：本地开发" autocomplete="off" />
+          <button class="btn primary" id="btnCreateKey" type="button">创建密钥</button>
+        </div>
+        <div class="account-keys" id="accountKeyList"></div>
+        <p class="account-keys-note">每个账号最多 10 个有效密钥。密钥只在创建时显示一次，服务端只保存 SHA-256 指纹；撤销后使用该密钥的请求会立即失效。</p>
+      </div>
     </div>
-    <p class="modal-hint">密钥验证通过后会保存在本机浏览器，下次打开无需重复输入。</p>
+
+    <div id="paneKey" class="hidden" role="tabpanel">
+      <p class="modal-desc">使用账号创建的密钥或站长发放的 API Key 解锁在线对话。密钥只保存在当前浏览器，不会发送给第三方。</p>
+      <div class="key-input-wrap">
+        <input id="keyInput" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" aria-label="访问密钥" />
+        <button class="key-eye" id="keyEye" type="button" aria-label="显示密钥">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.4"/></svg>
+        </button>
+      </div>
+      <div class="modal-err" id="keyErr" role="alert"></div>
+      <div class="modal-actions">
+        <button class="btn ghost hidden" id="keyClearBtn" type="button">清除密钥</button>
+        <button class="btn primary" id="keySaveBtn" type="button">保存并验证</button>
+      </div>
+      <p class="modal-hint">密钥验证通过后会保存在本机浏览器，下次打开无需重复输入。</p>
+    </div>
   </div>
 </div>
 
@@ -611,6 +713,7 @@ button { color: inherit; }
 
   // ===== 常量与状态 =====
   const STORE_KEY = 'astra_relay_key';
+  const STORE_KEY_ID = 'astra_relay_key_id';
   const STORE_MODEL = 'astra_relay_model';
   const MODELS_FALLBACK = ['auto'];
   const MODEL_INFO = {
@@ -660,7 +763,16 @@ button { color: inherit; }
     codeTab: 'curl',
     showKey: false,
     modalPrompted: false,
-    toastTimer: null
+    toastTimer: null,
+    account: null,
+    usage: null,
+    accountLoaded: false,
+    allowRegistration: true,
+    authMode: 'login',
+    modalTab: 'account',
+    revealKey: '',
+    revealKeyId: '',
+    activeKeyId: readStore(STORE_KEY_ID) || ''
   };
   let msgSeq = 0;
 
@@ -833,37 +945,253 @@ button { color: inherit; }
     }
   }
 
-  // ===== 密钥管理 =====
+  // ===== 账号与密钥管理 =====
   function hasKey() { return !!state.key; }
+  function accountApi(path, body) {
+    const opt = { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: {} };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch('/account/api/' + path, opt).then(async (r) => {
+      let j = null; try { j = await r.json(); } catch {}
+      if (!r.ok) {
+        const err = new Error((j && j.error && j.error.message) || `请求失败（HTTP ${r.status}）`);
+        err.status = r.status; err.data = j; throw err;
+      }
+      return j || {};
+    });
+  }
+  function fmtWhen(ts) {
+    if (!ts) return '—';
+    try { return new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }
+    catch { return '—'; }
+  }
+  function fmtFullDate(ts) {
+    if (!ts) return '—';
+    try { return new Date(ts).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }); }
+    catch { return '—'; }
+  }
+  function setActiveKey(raw, id) {
+    state.key = raw || '';
+    state.activeKeyId = state.key ? (id || '') : '';
+    writeStore(STORE_KEY, state.key || '');
+    writeStore(STORE_KEY_ID, state.activeKeyId || '');
+    updateKeyUI();
+  }
   function updateKeyUI() {
+    const logged = !!(state.account && state.account.username);
     const has = hasKey();
-    $('keyTrigger').classList.toggle('ready', has);
-    $('keyLabel').textContent = has ? '已配置密钥' : '设置访问密钥';
-    $('keyHint').innerHTML = has ? '<span style="color:#4ade80">● 密钥已就绪</span>' : '<span class="key-inline" id="openKeyInline">点击设置访问密钥</span>';
-    if (!has) {
+    $('keyTrigger').classList.toggle('ready', logged || has);
+    $('keyLabel').textContent = logged ? ('@' + state.account.username) : (has ? '已配置密钥' : '登录 / 设置密钥');
+    $('keyHint').innerHTML = logged
+      ? `<span style="color:#4ade80">● @${esc(state.account.username)} 已登录</span>`
+      : (has ? '<span style="color:#4ade80">● 密钥已就绪</span>' : '<span class="key-inline" id="openKeyInline">点击登录或设置访问密钥</span>');
+    if (!has && !logged) {
       const inline = document.getElementById('openKeyInline');
       if (inline) inline.addEventListener('click', () => openKeyModal());
     }
     $('keyClearBtn').classList.toggle('hidden', !has);
   }
-  function openKeyModal(errMsg) {
+  function setModalTab(tab) {
+    const next = tab === 'key' ? 'key' : 'account';
+    state.modalTab = next;
+    $('modalTabAccount').classList.toggle('active', next === 'account');
+    $('modalTabKey').classList.toggle('active', next === 'key');
+    $('paneAccount').classList.toggle('hidden', next !== 'account');
+    $('paneKey').classList.toggle('hidden', next !== 'key');
+    if (next === 'key') setTimeout(() => $('keyInput').focus(), 30);
+    else {
+      renderAccountModal();
+      if (!state.accountLoaded) refreshAccount();
+      setTimeout(() => { if (state.account) $('newKeyName').focus(); else $('authUsername').focus(); }, 30);
+    }
+  }
+  function renderAccountModal() {
+    if (!$('paneAccount')) return;
+    const loggedIn = !!(state.account && state.account.username);
+    $('authLoggedOut').classList.toggle('hidden', loggedIn);
+    $('authLoggedIn').classList.toggle('hidden', !loggedIn);
+    const regBtn = $('authModeRegister');
+    regBtn.classList.toggle('hidden', !state.allowRegistration);
+    if (!loggedIn) {
+      const mode = state.authMode === 'register' && state.allowRegistration ? 'register' : 'login';
+      state.authMode = mode;
+      $('authModeLogin').classList.toggle('active', mode === 'login');
+      $('authModeRegister').classList.toggle('active', mode === 'register');
+      $('authDesc').textContent = mode === 'register'
+        ? '注册新账号，系统会自动创建一个默认 API 密钥，可用于在线对话和客户端接入。'
+        : '登录账号后可创建和管理自己的 API 密钥，也可以直接在页面里对话。';
+      $('authSubmitBtn').textContent = mode === 'register' ? '注册并登录' : '登录';
+      $('authPassword').setAttribute('autocomplete', mode === 'register' ? 'new-password' : 'current-password');
+      $('authHint').textContent = state.allowRegistration
+        ? '注册即可使用；每个账号可创建多个 API 密钥，密钥仅在创建时显示一次。'
+        : '当前暂未开放自助注册，请联系管理员开通账号，或直接在「访问密钥」中填写已有密钥。';
+      $('keyReveal').classList.add('hidden');
+      return;
+    }
+    const u = state.account;
+    $('accountName').textContent = '@' + u.username;
+    $('accountSub').textContent = '账号 ID：' + u.id + ' · 注册于 ' + fmtFullDate(u.createdAt);
+    const usage = state.usage || {};
+    $('accountUsage').innerHTML = [
+      ['累计调用', usage.requests || 0],
+      ['成功', usage.ok || 0],
+      ['近 24 小时', usage.last24h || 0],
+      ['Token 消耗', usage.tokens || 0]
+    ].map(([label, val]) => `<span class="usage-chip">${label}<b>${Number(val).toLocaleString()}</b></span>`).join('');
+    if (state.revealKey) {
+      $('keyReveal').classList.remove('hidden');
+      $('keyRevealValue').textContent = state.revealKey;
+    } else {
+      $('keyReveal').classList.add('hidden');
+      $('keyRevealValue').textContent = '';
+    }
+    const keys = u.keys || [];
+    $('accountKeyCount').textContent = keys.length ? `${keys.length} / 10 个有效密钥` : '暂无有效密钥';
+    if (!keys.length) {
+      $('accountKeyList').innerHTML = '<div class="empty-keys">还没有 API 密钥。在上方输入名称并点击「创建密钥」即可生成。</div>';
+    } else {
+      $('accountKeyList').innerHTML = keys.map((k) => {
+        const active = state.activeKeyId && k.id === state.activeKeyId && state.key;
+        return `<div class="account-key">
+          <div class="account-key-main">
+            <div class="account-key-name">${esc(k.name)}${active ? '<span class="active-key-tag">当前对话</span>' : ''}</div>
+            <div class="account-key-mask">${esc(k.mask)}</div>
+            <div class="account-key-meta">创建于 ${esc(fmtFullDate(k.createdAt))} · 最近使用 ${esc(k.lastUsedAt ? fmtWhen(k.lastUsedAt) : '尚未使用')}</div>
+          </div>
+          <button class="btn small danger-ghost" type="button" data-key-revoke="${esc(k.id)}">撤销</button>
+        </div>`;
+      }).join('');
+    }
+  }
+  async function refreshAccount() {
+    try {
+      const res = await accountApi('me');
+      state.account = res.user;
+      state.usage = res.usage || null;
+      state.allowRegistration = res.allowRegistration !== false;
+      state.accountLoaded = true;
+      if (state.activeKeyId && !(res.user.keys || []).some((k) => k.id === state.activeKeyId)) {
+        state.key = ''; state.activeKeyId = '';
+        writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, '');
+      }
+    } catch (e) {
+      state.account = null; state.usage = null; state.accountLoaded = true;
+      if (e && e.data && typeof e.data.allowRegistration === 'boolean') state.allowRegistration = e.data.allowRegistration;
+    }
+    updateKeyUI();
+    if (!$('keyModal').classList.contains('hidden')) renderAccountModal();
+  }
+  function openKeyModal(errMsg, preferTab) {
     const modal = $('keyModal');
     modal.classList.remove('hidden');
+    const initialTab = preferTab || (state.account ? 'account' : (hasKey() ? 'key' : 'account'));
+    setModalTab(initialTab);
     $('keyErr').textContent = errMsg || '';
+    $('authErr').textContent = '';
     $('keyInput').value = state.key || '';
     $('keyInput').type = state.showKey ? 'text' : 'password';
     $('keySaveBtn').disabled = false;
     $('keySaveBtn').textContent = '保存并验证';
-    setTimeout(() => $('keyInput').focus(), 30);
+    if (state.account) refreshAccount();
+    if (initialTab === 'key') setTimeout(() => $('keyInput').focus(), 30);
   }
   function closeKeyModal() { $('keyModal').classList.add('hidden'); }
+  function setAuthMode(mode) {
+    if (mode === 'register' && !state.allowRegistration) {
+      $('authErr').textContent = '当前暂未开放自助注册，请联系管理员';
+      return;
+    }
+    state.authMode = mode === 'register' ? 'register' : 'login';
+    $('authErr').textContent = '';
+    renderAccountModal();
+    try { $('authUsername').focus(); } catch {}
+  }
+  async function submitAuth() {
+    const username = $('authUsername').value.trim();
+    const password = $('authPassword').value;
+    const errEl = $('authErr');
+    errEl.textContent = '';
+    if (!username) { errEl.textContent = '请输入用户名'; return; }
+    if (!password) { errEl.textContent = '请输入密码'; return; }
+    if (state.authMode === 'register' && password.length < 6) { errEl.textContent = '密码至少需要 6 位'; return; }
+    const btn = $('authSubmitBtn');
+    btn.disabled = true; btn.textContent = state.authMode === 'register' ? '注册中…' : '登录中…';
+    try {
+      const res = await accountApi(state.authMode === 'register' ? 'register' : 'login', { username, password });
+      state.account = res.user;
+      state.usage = res.usage || null;
+      state.allowRegistration = res.allowRegistration !== false;
+      state.accountLoaded = true;
+      if (res.createdKey) {
+        state.revealKey = res.createdKey.token;
+        state.revealKeyId = res.createdKey.id;
+        setActiveKey(res.createdKey.token, res.createdKey.id);
+        toast('注册成功，已创建默认密钥并设为当前对话密钥');
+      } else {
+        toast('登录成功');
+      }
+      $('authPassword').value = '';
+      renderAccountModal();
+      updateKeyUI();
+      if (state.autoSendAfterKey && hasKey()) { state.autoSendAfterKey = false; closeKeyModal(); sendMessage(); }
+    } catch (e) {
+      errEl.textContent = e.message || '操作失败';
+    } finally {
+      btn.disabled = false;
+      renderAccountModal();
+    }
+  }
+  async function logoutAccount() {
+    try { await accountApi('logout', {}); } catch {}
+    state.account = null; state.usage = null; state.revealKey = ''; state.revealKeyId = '';
+    state.authMode = 'login';
+    setActiveKey('', '');
+    renderAccountModal(); updateKeyUI(); toast('已退出登录，本机密钥已清除');
+  }
+  async function createAccountKey() {
+    if (!state.account) return;
+    const input = $('newKeyName');
+    const btn = $('btnCreateKey');
+    btn.disabled = true; btn.textContent = '创建中…';
+    try {
+      const res = await accountApi('keys/create', { name: input.value.trim() });
+      state.account = res.user;
+      state.usage = res.usage || state.usage;
+      input.value = '';
+      state.revealKey = res.createdKey.token;
+      state.revealKeyId = res.createdKey.id;
+      setActiveKey(res.createdKey.token, res.createdKey.id);
+      renderAccountModal(); updateKeyUI();
+      toast('新密钥已创建，并设为当前对话密钥');
+    } catch (e) {
+      toast(e.message || '创建失败');
+    } finally {
+      btn.disabled = false; btn.textContent = '创建密钥';
+    }
+  }
+  async function revokeAccountKey(id) {
+    const item = ((state.account && state.account.keys) || []).find((k) => k.id === id);
+    if (!confirm(`确定撤销密钥「${item ? item.name : ''}」吗？撤销后使用该密钥的调用会立即失效。`)) return;
+    try {
+      const res = await accountApi('keys/revoke', { id });
+      state.account = res.user;
+      state.usage = res.usage || state.usage;
+      if (state.activeKeyId === id) setActiveKey('', '');
+      if (state.revealKeyId === id) { state.revealKey = ''; state.revealKeyId = ''; }
+      renderAccountModal(); updateKeyUI(); toast('密钥已撤销');
+    } catch (e) {
+      toast(e.message || '撤销失败');
+    }
+  }
   async function validateKey(rawKey) {
     const resp = await fetch('/v1/models', { headers: { 'Authorization': 'Bearer ' + rawKey }, cache: 'no-store' });
     if (resp.ok) return true;
     let detail = '';
     try { const j = await resp.json(); detail = (j && j.error && j.error.message) || ''; } catch {}
     if (resp.status === 401) throw new Error('密钥无效，请检查是否复制完整');
-    if (resp.status === 403) throw new Error(detail || '密钥或来源 IP 已被限制');
+    if (resp.status === 403) {
+      if (/account has been disabled/i.test(detail)) throw new Error('账号已被停用，请联系管理员');
+      throw new Error(detail || '密钥或来源 IP 已被限制');
+    }
     if (resp.status === 429) throw new Error('请求过于频繁，请稍后再试');
     throw new Error(detail || `验证失败（HTTP ${resp.status}）`);
   }
@@ -874,8 +1202,8 @@ button { color: inherit; }
     btn.disabled = true; btn.textContent = '验证中…'; $('keyErr').textContent = '';
     try {
       await validateKey(raw);
-      state.key = raw; writeStore(STORE_KEY, raw);
-      updateKeyUI(); closeKeyModal(); toast('密钥已保存，可以开始对话了');
+      setActiveKey(raw, '');
+      closeKeyModal(); toast('密钥已保存，可以开始对话了');
       if (state.autoSendAfterKey) { state.autoSendAfterKey = false; sendMessage(); }
     } catch (e) {
       $('keyErr').textContent = e.message || '验证失败';
@@ -884,9 +1212,9 @@ button { color: inherit; }
     }
   }
   function clearKey() {
-    state.key = ''; writeStore(STORE_KEY, '');
+    setActiveKey('', '');
     $('keyInput').value = '';
-    updateKeyUI(); closeKeyModal(); toast('已清除本机密钥');
+    closeKeyModal(); toast('已清除本机密钥');
   }
 
   // ===== 消息界面 =====
@@ -1046,10 +1374,13 @@ button { color: inherit; }
           if (j && j.error) { msg = j.error.message || msg; errType = j.error.code || j.error.type || ''; }
         } catch {}
         if (resp.status === 401) {
-          state.key = ''; writeStore(STORE_KEY, ''); updateKeyUI();
+          setActiveKey('', '');
           throw new Error('访问密钥无效或已失效，请重新设置密钥');
         }
-        if (resp.status === 403) throw new Error(msg || '访问被限制');
+        if (resp.status === 403) {
+          if (/account has been disabled/i.test(msg)) throw new Error('账号已被停用，请联系管理员');
+          throw new Error(msg || '访问被限制');
+        }
         throw new Error(msg);
       }
       assistant.resolvedModel = resp.headers.get('x-astra-model') || state.model;
@@ -1155,6 +1486,22 @@ button { color: inherit; }
     $('keyTrigger').addEventListener('click', () => openKeyModal());
     $('keyModalClose').addEventListener('click', closeKeyModal);
     $('keyModal').addEventListener('click', (e) => { if (e.target === $('keyModal')) closeKeyModal(); });
+    $('modalTabAccount').addEventListener('click', () => setModalTab('account'));
+    $('modalTabKey').addEventListener('click', () => setModalTab('key'));
+    $('authModeLogin').addEventListener('click', () => setAuthMode('login'));
+    $('authModeRegister').addEventListener('click', () => setAuthMode('register'));
+    $('authSubmitBtn').addEventListener('click', submitAuth);
+    $('authUsername').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('authPassword').focus(); } });
+    $('authPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAuth(); } });
+    $('btnAccountLogout').addEventListener('click', logoutAccount);
+    $('btnCreateKey').addEventListener('click', createAccountKey);
+    $('newKeyName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); createAccountKey(); } });
+    $('accountKeyList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-key-revoke]');
+      if (btn) revokeAccountKey(btn.dataset.keyRevoke);
+    });
+    $('keyRevealCopy').addEventListener('click', () => copyText(state.revealKey || '', '密钥已复制'));
+    $('keyRevealDismiss').addEventListener('click', () => { state.revealKey = ''; state.revealKeyId = ''; renderAccountModal(); });
     $('keySaveBtn').addEventListener('click', saveKey);
     $('keyClearBtn').addEventListener('click', clearKey);
     $('keyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveKey(); } });
@@ -1224,6 +1571,7 @@ button { color: inherit; }
     renderMobileSelect();
     renderChatHeader();
     updateKeyUI();
+    refreshAccount();
     renderMessages();
     autoGrow();
     loadHealth();

@@ -7,11 +7,13 @@
 - OpenAI 兼容接口：`GET /v1/models`、`POST /v1/chat/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/completions`（非流式和 SSE 流式都支持）
 - **按模型配置多个上游源**：每个模型下可以加多个厂家的源（名称、Base URL、API Key、可选模型映射、启用/停用、上下调整顺序）
 - **自动切换**：请求按顺序尝试源，某个源连接失败 / 超时 / 返回非 2xx / 返回 error JSON 时，自动切到下一个源；失败的源进入冷却期（60s 起，指数退避，最长 600s），冷却期内优先走其它源；全部源都在冷却时仍按顺序兜底尝试
-- 用户前台：浏览器打开 `/`，在线对话、查看模型列表与接入文档（用户输入访问密钥后即可使用，密钥只保存在本机浏览器）
+- 用户前台：浏览器打开 `/`，支持账号注册 / 登录、在线对话、查看模型列表与接入文档；登录后可在弹窗里创建、撤销自己的 API 密钥（新密钥自动设为当前对话密钥，且只在创建时显示一次）
+- **账号管理系统**：用户名 + 密码注册登录（HttpOnly cookie 会话 30 天），每账号最多 10 个有效 API 密钥；`/v1/*` 同时校验账号密钥和原有 `API_KEYS`（账号被停用返回 403 `account_disabled`，密钥被撤销返回 401）；数据保存在 `<DATA_DIR>/users.json`，密码使用 scrypt 哈希、密钥只保存 SHA-256 指纹和掩码
+- 管理后台新增「账号管理」：查看账号与密钥掩码、停用/启用/删除账号、撤销密钥、开关前台自助注册
 - 管理后台：浏览器打开 `/admin`，输入 `ADMIN_PASSWORD` 登录后可增删模型、增删改源、拖动顺序（↑/↓）、逐源测试、查看状态
 - **调用记录**：记录每次 `/v1` 请求的时间、状态、模型/源、Key 掩码、来源 IP、耗时、Token 和错误摘要（不保存对话内容和完整 Key），后台「调用记录」页支持按状态/关键词筛选、清空；持久化到 `<DATA_DIR>/calls.json`（最多保留 2000 条，可用 `CALL_LOG_MAX` 调整）
 - **防恶意调用**：按客户端 Key / 来源 IP 的每分钟限流 + 最大并发限制，支持封禁 IP / Key（立即返回 403 `blocked_ip` / `blocked_key`）并在后台一键解封；默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），后台修改立即生效并持久化到 `<DATA_DIR>/abuse.json`
-- 配置持久化：`<DATA_DIR>/config.json`（默认 `/data/config.json`）
+- 数据持久化：`<DATA_DIR>/config.json`（模型与源）、`users.json`（账号与密钥）、`stats.json`、`calls.json`、`abuse.json`
 
 ## 环境变量
 
@@ -43,6 +45,20 @@
 - `POST /admin/api/abuse/settings` `{enabled, perKeyRpm, perIpRpm, maxConcurrentPerKey, maxConcurrentPerIp}`：保存限流/并发设置（0 表示不限制）
 - `POST /admin/api/abuse/block-ip` `{ip, note?}` / `abuse/unblock-ip` `{ip}`
 - `POST /admin/api/abuse/block-key` `{key}` 或 `{keyHash, keyMask}` / `abuse/unblock-key` `{id}`
+- `GET  /admin/api/accounts`：账号列表、密钥掩码、有效密钥数与注册开关
+- `POST /admin/api/account/status` `{userId, status: "active" | "disabled"}`
+- `POST /admin/api/account/delete` `{userId}`
+- `POST /admin/api/account/key/revoke` `{userId, keyId}`
+- `POST /admin/api/account/settings` `{allowRegistration}`
+
+## 用户账号 API（`/account/api/*`，浏览器 cookie 会话）
+
+- `POST /account/api/register` `{username, password}`：注册并自动创建“默认密钥”，响应中 `createdKey.token` 只返回这一次，同时写入登录 cookie
+- `POST /account/api/login` `{username, password}` / `POST /account/api/logout`
+- `GET  /account/api/me`：当前账号、密钥掩码与调用用量
+- `POST /account/api/keys/create` `{name}`：创建密钥（返回一次完整 `createdKey.token`）
+- `POST /account/api/keys/revoke` `{id}`：撤销密钥，立即失效
+- 账号密钥直接作为 `Authorization: Bearer sk-astra-...`（或 `x-api-key`）调用 `/v1/models`、`/v1/chat/completions` 等接口
 
 ## 本地运行
 

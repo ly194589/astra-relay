@@ -20,6 +20,21 @@
 //   POST /admin/api/source/delete   { modelId, sourceId }
 //   POST /admin/api/source/move     { modelId, sourceId, dir: 'up'|'down' }
 //   POST /admin/api/source/test     { modelId, sourceId }
+//   GET  /admin/api/accounts        用户账号与个人 API 密钥列表
+//   POST /admin/api/account/status  { userId, status: 'active'|'disabled' }
+//   POST /admin/api/account/delete  { userId }
+//   POST /admin/api/account/key/revoke { userId, keyId }
+//   POST /admin/api/account/settings { allowRegistration }
+//
+// 用户账号接口（浏览器同源 cookie 会话）：
+//   POST /account/api/register      { username, password }（自动创建默认密钥并返回一次）
+//   POST /account/api/login         { username, password }
+//   POST /account/api/logout
+//   GET  /account/api/me            当前账号、密钥掩码与用量
+//   POST /account/api/keys/create   { name }
+//   POST /account/api/keys/revoke   { id }
+//   —— 账号密钥与 API_KEYS 环境变量里的旧密钥一样，通过 Authorization: Bearer <key> 调用 /v1/*
+//   —— 账号与密钥保存在 <DATA_DIR>/users.json（密码 scrypt 哈希，密钥只存 SHA-256 指纹和掩码）
 //
 // 环境变量：
 //   PORT              监听端口，默认 8080
@@ -200,6 +215,283 @@ function saveConfig() {
   const tmp = CONFIG_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
   fs.renameSync(tmp, CONFIG_FILE);
+}
+
+// ---------------------------------------------------------------- 用户账号与 API 密钥（持久化到 DATA_DIR/users.json）
+
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const SESSION_COOKIE = 'astra_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_ACCOUNT_KEYS = 10;
+const USERNAME_RE = /^[A-Za-z0-9_\-.·\u4e00-\u9fa5]{2,24}$/;
+
+const newAccountId = (prefix) => prefix + '_' + crypto.randomBytes(8).toString('hex');
+const sha256Full = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
+const maskAccountKey = (token) => {
+  const s = String(token || '');
+  if (s.length <= 14) return s.slice(0, 4) + '…' + s.slice(-2);
+  return s.slice(0, 9) + '…' + s.slice(-4);
+};
+
+function normalizeUsername(v) {
+  return String(v == null ? '' : v).normalize('NFKC').trim();
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, 64);
+  return 'scrypt$' + salt.toString('hex') + '$' + hash.toString('hex');
+}
+
+function verifyPassword(password, stored) {
+  try {
+    const parts = String(stored || '').split('$');
+    if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+    const salt = Buffer.from(parts[1], 'hex');
+    const expect = Buffer.from(parts[2], 'hex');
+    if (!salt.length || !expect.length) return false;
+    const actual = crypto.scryptSync(String(password), salt, expect.length);
+    return actual.length === expect.length && crypto.timingSafeEqual(actual, expect);
+  } catch { return false; }
+}
+
+let dummyPasswordHash = '';
+function burnPasswordCheck(password) {
+  if (!dummyPasswordHash) dummyPasswordHash = hashPassword(crypto.randomBytes(12).toString('hex'));
+  verifyPassword(password, dummyPasswordHash);
+}
+
+let accountsSaveTimer = null;
+function saveAccountsNow() {
+  const tmp = USERS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(accounts, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, USERS_FILE);
+}
+function saveAccountsSoon() {
+  if (accountsSaveTimer) return;
+  accountsSaveTimer = setTimeout(() => {
+    accountsSaveTimer = null;
+    try { saveAccountsNow(); } catch (e) { console.error('[astra-relay] 写账号数据失败:', e.message); }
+  }, 2000);
+  if (accountsSaveTimer && typeof accountsSaveTimer.unref === 'function') accountsSaveTimer.unref();
+}
+
+function loadAccounts() {
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch {}
+  if (!j || typeof j !== 'object') {
+    j = { version: 1, allowRegistration: true, secret: crypto.randomBytes(32).toString('hex'), users: [] };
+  }
+  if (!Array.isArray(j.users)) j.users = [];
+  if (!j.secret || typeof j.secret !== 'string' || j.secret.length < 32) j.secret = crypto.randomBytes(32).toString('hex');
+  j.allowRegistration = j.allowRegistration !== false;
+  j.version = 1;
+  for (const u of j.users) {
+    if (!u || typeof u !== 'object') continue;
+    u.id = u.id || newAccountId('u');
+    u.username = normalizeUsername(u.username);
+    u.usernameLower = String(u.usernameLower || u.username).toLowerCase();
+    u.status = u.status === 'disabled' ? 'disabled' : 'active';
+    u.createdAt = Number(u.createdAt) || Date.now();
+    u.lastLoginAt = Number(u.lastLoginAt) || 0;
+    u.keys = Array.isArray(u.keys) ? u.keys : [];
+    for (const k of u.keys) {
+      if (!k || typeof k !== 'object') continue;
+      k.id = k.id || newAccountId('k');
+      k.name = String(k.name || '未命名密钥').slice(0, 32);
+      k.hash = String(k.hash || '');
+      if (!k.mask) k.mask = k.hash ? 'sk-astra-…' + k.hash.slice(-4) : 'sk-astra-…';
+      k.createdAt = Number(k.createdAt) || Date.now();
+      k.lastUsedAt = Number(k.lastUsedAt) || 0;
+      k.revokedAt = Number(k.revokedAt) || 0;
+    }
+  }
+  try { fs.writeFileSync(USERS_FILE, JSON.stringify(j, null, 2), { mode: 0o600 }); } catch (e) {
+    console.error('[astra-relay] 初始化账号数据失败:', e.message);
+  }
+  return j;
+}
+
+let accounts = loadAccounts();
+
+function registrationOpen() { return accounts.allowRegistration !== false; }
+function findAccountById(id) { return accounts.users.find((u) => u.id === id) || null; }
+function findAccountByUsername(username) {
+  const lower = normalizeUsername(username).toLowerCase();
+  return accounts.users.find((u) => u.usernameLower === lower) || null;
+}
+
+function activeAccountKeys(user) {
+  return (user && Array.isArray(user.keys) ? user.keys : []).filter((k) => !k.revokedAt);
+}
+
+function publicAccountKey(k) {
+  return { id: k.id, name: k.name, mask: k.mask, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt || 0 };
+}
+
+function publicAccount(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    status: user.status,
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt || 0,
+    keys: activeAccountKeys(user).map(publicAccountKey),
+  };
+}
+
+function findAccountKey(rawKey) {
+  const h = sha256Full(rawKey);
+  for (const user of accounts.users) {
+    for (const key of (user.keys || [])) {
+      if (key.revokedAt || !key.hash) continue;
+      if (safeEq(key.hash, h)) return { user, key };
+    }
+  }
+  return null;
+}
+
+function issueAccountKey(user, name) {
+  const token = 'sk-astra-' + crypto.randomBytes(24).toString('hex');
+  const key = {
+    id: newAccountId('k'),
+    name: String(name || '').trim().slice(0, 32) || '未命名密钥',
+    mask: maskAccountKey(token),
+    hash: sha256Full(token),
+    createdAt: Date.now(),
+    lastUsedAt: 0,
+    lastUsedIp: '',
+    revokedAt: 0,
+  };
+  user.keys.push(key);
+  return { token, key };
+}
+
+function createdKeyOut(issued) {
+  return { id: issued.key.id, name: issued.key.name, mask: issued.key.mask, token: issued.token };
+}
+
+function accountsSummary() {
+  let activeUsers = 0;
+  let keys = 0;
+  for (const u of accounts.users) {
+    if (u.status === 'active') activeUsers++;
+    keys += activeAccountKeys(u).length;
+  }
+  return { users: accounts.users.length, activeUsers, keys };
+}
+
+function adminAccountsPayload() {
+  return {
+    ok: true,
+    allowRegistration: registrationOpen(),
+    summary: accountsSummary(),
+    users: accounts.users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      status: u.status,
+      createdAt: u.createdAt,
+      lastLoginAt: u.lastLoginAt || 0,
+      keys: (u.keys || []).map((k) => ({
+        id: k.id, name: k.name, mask: k.mask, createdAt: k.createdAt,
+        lastUsedAt: k.lastUsedAt || 0, lastUsedIp: k.lastUsedIp || '', revokedAt: k.revokedAt || 0,
+      })),
+    })),
+  };
+}
+
+function accountUsage(user) {
+  const keyHashIds = new Set(activeAccountKeys(user).map((k) => String(k.hash || '').slice(0, 16)));
+  let requests = 0, ok = 0, tokens = 0, last24h = 0;
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  for (const r of callLog) {
+    const mine = (r.userId && r.userId === user.id) || (r.keyHash && keyHashIds.has(r.keyHash));
+    if (!mine) continue;
+    requests++;
+    if (r.ok) ok++;
+    if (r.tokens && Number(r.tokens.total) > 0) tokens += Number(r.tokens.total) || 0;
+    if ((Number(r.ts) || 0) >= since) last24h++;
+  }
+  return { requests, ok, tokens, last24h };
+}
+
+function getCookieValue(req, name) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() !== name) continue;
+    try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return ''; }
+  }
+  return '';
+}
+
+function sessionCookieHeader(req, value, maxAgeSec) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const secure = proto === 'https' ? '; Secure' : '';
+  return `${SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
+
+function signSession(userId, exp) {
+  const payload = `${userId}.${exp}`;
+  const sig = crypto.createHmac('sha256', accounts.secret).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function currentAccount(req) {
+  const token = getCookieValue(req, SESSION_COOKIE);
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [userId, expRaw, sig] = parts;
+  const exp = Number(expRaw);
+  if (!userId || !Number.isFinite(exp) || exp <= Date.now()) return null;
+  const expected = crypto.createHmac('sha256', accounts.secret).update(`${userId}.${expRaw}`).digest('hex');
+  if (!safeEq(sig, expected)) return null;
+  const user = findAccountById(userId);
+  if (!user || user.status !== 'active') return null;
+  return user;
+}
+
+// 校验 /v1 客户端密钥：支持环境变量/配置里的旧密钥，以及账号下签发的密钥
+function authenticateClientKey(rawKey, req) {
+  const key = String(rawKey || '').trim();
+  if (!key) return null;
+  for (const legacy of clientKeys()) {
+    if (safeEq(legacy, key)) return { type: 'legacy', keyHash: keyId(key), keyMask: maskKey(key) };
+  }
+  const hit = findAccountKey(key);
+  if (!hit) return null;
+  if (hit.user.status !== 'active') {
+    return { error: 'account_disabled', keyHash: keyId(key), keyMask: hit.key.mask || maskKey(key) };
+  }
+  hit.key.lastUsedAt = Date.now();
+  try { hit.key.lastUsedIp = getClientIp(req || {}); } catch {}
+  saveAccountsSoon();
+  return { type: 'account', user: hit.user, key: hit.key, keyHash: keyId(key), keyMask: hit.key.mask || maskKey(key) };
+}
+
+// 登录/注册的基础防爆破限流（内存）
+const loginFailMap = new Map();
+const registerHitMap = new Map();
+function loginThrottleRemaining(ip) {
+  const e = loginFailMap.get(ip);
+  if (!e) return 0;
+  if (Date.now() > e.resetAt) { loginFailMap.delete(ip); return 0; }
+  return e.count >= 30 ? Math.max(1, Math.ceil((e.resetAt - Date.now()) / 1000)) : 0;
+}
+function noteLoginFailure(ip) {
+  const now = Date.now();
+  const e = loginFailMap.get(ip);
+  if (!e || now > e.resetAt) loginFailMap.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+  else e.count++;
+}
+function clearLoginFailures(ip) { loginFailMap.delete(ip); }
+function registerRateLimited(ip) {
+  const now = Date.now();
+  const arr = (registerHitMap.get(ip) || []).filter((t) => t > now - 60 * 60 * 1000);
+  if (arr.length >= 20) { registerHitMap.set(ip, arr); return true; }
+  arr.push(now); registerHitMap.set(ip, arr); return false;
 }
 
 // ---------------------------------------------------------------- 流量/连通率统计（持久化到 DATA_DIR/stats.json）
@@ -440,6 +732,9 @@ function addCallRecord(rec) {
     ua: String(rec.ua || '').slice(0, 180),
     keyMask: String(rec.keyMask || ''),
     keyHash: String(rec.keyHash || ''),
+    userId: String(rec.userId || '').slice(0, 40),
+    username: String(rec.username || '').slice(0, 64),
+    keyId: String(rec.keyId || '').slice(0, 40),
     model: String(rec.model || '').slice(0, 200),
     resolvedModel: String(rec.resolvedModel || '').slice(0, 200),
     source: String(rec.source || '').slice(0, 200),
@@ -727,15 +1022,6 @@ function clientKeys() {
   return [...envApiKeys, ...(config.clientKeys || [])];
 }
 
-function authorizedClient(req) {
-  const keys = clientKeys();
-  const auth = req.headers['authorization'] || '';
-  const m = /^Bearer\s+(.+)$/i.exec(auth);
-  if (m && keys.includes(m[1].trim())) return true;
-  const xkey = req.headers['x-api-key'];
-  return typeof xkey === 'string' && keys.includes(xkey.trim());
-}
-
 function authorizedAdmin(req) {
   const pw = getAdminPassword();
   if (!pw) return false;
@@ -783,6 +1069,7 @@ function adminState() {
     ok: true,
     dataDir: DATA_DIR,
     clientKeys: clientKeys(),
+    accounts: accountsSummary(),
     models: config.models.map((m) => ({
       id: m.id,
       enabled: m.enabled !== false,
@@ -883,6 +1170,10 @@ async function handleAdminApi(req, res, u) {
 
   if (req.method === 'GET' && u.pathname === '/admin/api/calls') {
     return sendJson(res, 200, callsPayload(u.searchParams.get('limit')));
+  }
+
+  if (req.method === 'GET' && u.pathname === '/admin/api/accounts') {
+    return sendJson(res, 200, adminAccountsPayload());
   }
 
   if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -1030,6 +1321,42 @@ async function handleAdminApi(req, res, u) {
       return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
     }
 
+    if (action === 'account/settings') {
+      if (typeof body.allowRegistration !== 'boolean') return sendJson(res, 400, { error: { message: 'allowRegistration 必须是布尔值' } });
+      accounts.allowRegistration = body.allowRegistration;
+      saveAccountsNow();
+      return sendJson(res, 200, adminAccountsPayload());
+    }
+
+    if (action === 'account/status') {
+      const user = findAccountById(String(body.userId || '').trim());
+      if (!user) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      if (body.status !== 'active' && body.status !== 'disabled') return sendJson(res, 400, { error: { message: 'status 必须是 active 或 disabled' } });
+      user.status = body.status;
+      saveAccountsNow();
+      return sendJson(res, 200, adminAccountsPayload());
+    }
+
+    if (action === 'account/delete') {
+      const userId = String(body.userId || '').trim();
+      const idx = accounts.users.findIndex((u) => u.id === userId);
+      if (idx < 0) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      accounts.users.splice(idx, 1);
+      saveAccountsNow();
+      return sendJson(res, 200, adminAccountsPayload());
+    }
+
+    if (action === 'account/key/revoke') {
+      const user = findAccountById(String(body.userId || '').trim());
+      if (!user) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      const keyIdVal = String(body.keyId || '').trim();
+      const target = activeAccountKeys(user).find((k) => k.id === keyIdVal);
+      if (!target) return sendJson(res, 404, { error: { message: '密钥不存在或已撤销' } });
+      target.revokedAt = Date.now();
+      saveAccountsNow();
+      return sendJson(res, 200, adminAccountsPayload());
+    }
+
     if (action === 'calls/clear') {
       callLog.length = 0;
       callSeq = 0;
@@ -1110,6 +1437,114 @@ async function handleAdminApi(req, res, u) {
     console.error('[astra-relay] admin api error:', e);
     return sendJson(res, 500, { error: { message: String((e && e.message) || e) } });
   }
+}
+
+// ---------------------------------------------------------------- 用户账号 API（注册 / 登录 / 我的密钥）
+
+async function handleAccountApi(req, res, u) {
+  const p = u.pathname;
+
+  if (req.method === 'GET' && p === '/account/api/me') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '未登录' }, allowRegistration: registrationOpen() });
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), allowRegistration: registrationOpen() });
+  }
+
+  if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
+  const ct = String(req.headers['content-type'] || '');
+  if (!/^application\/json\b/i.test(ct)) return sendJson(res, 415, { error: { message: 'Content-Type 必须为 application/json' } });
+  const body = await readJsonBody(req);
+  if (body === null) return sendJson(res, 400, { error: { message: '请求体必须是 JSON' } });
+
+  const action = p.slice('/account/api/'.length);
+  const ip = getClientIp(req);
+
+  if (action === 'register') {
+    if (!registrationOpen()) return sendJson(res, 403, { error: { message: '当前暂未开放注册，请联系管理员' } });
+    if (registerRateLimited(ip)) return sendJson(res, 429, { error: { message: '注册过于频繁，请稍后再试' } });
+    const username = normalizeUsername(body.username);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!USERNAME_RE.test(username)) return sendJson(res, 400, { error: { message: '用户名需为 2-24 位，支持字母、数字、中文、下划线、短横线和点' } });
+    if (password.trim().length < 6 || password.length > 128) return sendJson(res, 400, { error: { message: '密码长度需为 6-128 位' } });
+    if (findAccountByUsername(username)) return sendJson(res, 409, { error: { message: '该用户名已被使用' } });
+    const user = {
+      id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
+      passwordHash: hashPassword(password), status: 'active',
+      createdAt: Date.now(), lastLoginAt: Date.now(), keys: [],
+    };
+    const issued = issueAccountKey(user, '默认密钥');
+    accounts.users.push(user);
+    saveAccountsNow();
+    const exp = Date.now() + SESSION_TTL_MS;
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': sessionCookieHeader(req, signSession(user.id, exp), Math.floor(SESSION_TTL_MS / 1000)),
+      ...CORS,
+    });
+    return res.end(JSON.stringify({ ok: true, user: publicAccount(user), usage: accountUsage(user), createdKey: createdKeyOut(issued), allowRegistration: registrationOpen() }));
+  }
+
+  if (action === 'login') {
+    const wait = loginThrottleRemaining(ip);
+    if (wait) {
+      res.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(wait), ...CORS });
+      return res.end(JSON.stringify({ error: { message: `登录失败次数过多，请 ${wait} 秒后再试` } }));
+    }
+    const username = normalizeUsername(body.username);
+    const password = typeof body.password === 'string' ? body.password : '';
+    const user = username ? findAccountByUsername(username) : null;
+    let ok = false;
+    if (user) ok = verifyPassword(password, user.passwordHash);
+    else burnPasswordCheck(password);
+    if (!user || !ok) {
+      noteLoginFailure(ip);
+      return sendJson(res, 401, { error: { message: '用户名或密码不正确' } });
+    }
+    if (user.status !== 'active') return sendJson(res, 403, { error: { message: '账号已被停用，请联系管理员' } });
+    clearLoginFailures(ip);
+    user.lastLoginAt = Date.now();
+    saveAccountsSoon();
+    const exp = Date.now() + SESSION_TTL_MS;
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': sessionCookieHeader(req, signSession(user.id, exp), Math.floor(SESSION_TTL_MS / 1000)),
+      ...CORS,
+    });
+    return res.end(JSON.stringify({ ok: true, user: publicAccount(user), usage: accountUsage(user), allowRegistration: registrationOpen() }));
+  }
+
+  if (action === 'logout') {
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': sessionCookieHeader(req, '', 0),
+      ...CORS,
+    });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (action === 'keys/create') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    if (activeAccountKeys(user).length >= MAX_ACCOUNT_KEYS) {
+      return sendJson(res, 400, { error: { message: `单个账号最多保留 ${MAX_ACCOUNT_KEYS} 个有效密钥，请先撤销不用的密钥` } });
+    }
+    const issued = issueAccountKey(user, String(body.name || '').trim().slice(0, 32));
+    saveAccountsNow();
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), createdKey: createdKeyOut(issued) });
+  }
+
+  if (action === 'keys/revoke') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    const keyIdVal = String(body.id || '').trim();
+    const target = activeAccountKeys(user).find((k) => k.id === keyIdVal);
+    if (!target) return sendJson(res, 404, { error: { message: '密钥不存在或已撤销' } });
+    target.revokedAt = Date.now();
+    saveAccountsNow();
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user) });
+  }
+
+  return sendJson(res, 404, { error: { message: 'Not found' } });
 }
 
 // ---------------------------------------------------------------- 代理 + 故障切换
@@ -1736,12 +2171,25 @@ async function handleV1(req, res, u, access) {
     return { status: 429 };
   }
 
-  if (!authorizedClient(req)) {
+  const auth = authenticateClientKey(presentedKey, req);
+  if (!auth) {
     access.error = 'Invalid API key';
     sendJson(res, 401, { error: { message: 'Invalid API key', type: 'authentication_error' } });
     return { status: 401 };
   }
+  if (auth.error === 'account_disabled') {
+    access.blocked = true;
+    access.error = 'Account disabled';
+    sendJson(res, 403, { error: { message: 'Account has been disabled by admin', type: 'permission_error', code: 'account_disabled' } });
+    return { status: 403 };
+  }
   access.auth = true;
+  if (auth.keyMask) access.keyMask = auth.keyMask;
+  if (auth.user) {
+    access.userId = auth.user.id;
+    access.username = auth.user.username;
+    access.keyId = auth.key.id;
+  }
 
   if (req.method === 'GET' && u.pathname === '/v1/models') {
     const ids = listedModelIds();
@@ -1909,7 +2357,7 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/chat' || u.pathname === '/models' || u.pathname === '/docs')) {
+    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/chat' || u.pathname === '/models' || u.pathname === '/docs' || u.pathname === '/account')) {
       status = 200;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(INDEX_HTML);
@@ -1923,6 +2371,7 @@ const server = http.createServer(async (req, res) => {
         service: 'astra-relay',
         models: listedModelIds(),
         sources: enabled.reduce((n, m) => n + m.sources.filter((s) => s.enabled !== false).length, 0),
+        registration: registrationOpen(),
         admin: '/admin',
       });
     }
@@ -1935,6 +2384,12 @@ const server = http.createServer(async (req, res) => {
 
     if (u.pathname.startsWith('/admin/api/')) {
       await handleAdminApi(req, res, u);
+      status = res.statusCode;
+      return;
+    }
+
+    if (u.pathname.startsWith('/account/api/')) {
+      await handleAccountApi(req, res, u);
       status = res.statusCode;
       return;
     }
@@ -1972,6 +2427,9 @@ const server = http.createServer(async (req, res) => {
           ua: v1Access.ua || String(req.headers['user-agent'] || ''),
           keyMask: v1Access.keyMask || '',
           keyHash: v1Access.keyHash || '',
+          userId: v1Access.userId || '',
+          username: v1Access.username || '',
+          keyId: v1Access.keyId || '',
           model: v1Access.model || '',
           resolvedModel: v1Access.resolvedModel || '',
           source: v1Access.source || '',

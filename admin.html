@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>astra-relay 管理后台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Crect width=%2724%27 height=%2724%27 rx=%276%27 fill=%27%230e1428%27/%3E%3Cpath d=%27M13 2L4 14h7l-1 8 9-12h-7l1-8z%27 fill=%27%23f6a623%27/%3E%3C/svg%3E" />
 <style>
 :root { --bg:#0b1020; --card:#141b2f; --line:#26304a; --text:#e6ebf5; --muted:#8b96ad; --accent:#4f8cff; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
 * { box-sizing: border-box; }
@@ -100,6 +101,11 @@ input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--ac
 .block-item { display:flex; align-items:center; justify-content:space-between; gap:8px; background:#0d1326; border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12.5px; }
 .block-item .meta { color:var(--muted); font-size:12px; }
 .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; word-break:break-all; }
+.acct-key { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 0; }
+.acct-key .muted { margin:0; display:inline; }
+.acct-key button { padding:3px 7px; font-size:11.5px; color:#ff8a8a; }
+.acct-settings { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:8px 0 12px; }
+.acct-settings label { display:flex; align-items:center; gap:6px; color:var(--text); font-size:13px; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -108,6 +114,7 @@ input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--ac
   <nav class="tabs hidden" id="tabs">
     <button class="tab active" data-tab="models">模型管理</button>
     <button class="tab" data-tab="stats">连通率</button>
+    <button class="tab" data-tab="accounts">账号管理</button>
     <button class="tab" data-tab="calls">调用记录</button>
     <button class="tab" data-tab="docs">接入文档</button>
   </nav>
@@ -187,6 +194,19 @@ input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--ac
         </div>
       </div>
     </div>
+    <div id="panelAccounts" class="hidden">
+      <div class="stats" id="accountStats"></div>
+      <div class="card">
+        <h2>用户账号与 API 密钥</h2>
+        <div class="acct-settings">
+          <label><input type="checkbox" id="allowRegistration" /> 允许新用户在前台自助注册</label>
+          <button id="btnSaveAccountSettings" class="primary">保存注册设置</button>
+          <button id="btnReloadAccounts">刷新账号列表</button>
+        </div>
+        <p class="muted">用户在前台注册后自动获得登录会话，并可创建最多 10 个个人 API 密钥。密钥只在创建时显示一次，服务端仅保存 SHA-256 指纹和掩码；停用账号或撤销密钥后，对应密钥调用 /v1 会立即失效。原有的环境变量 API_KEYS 继续有效。</p>
+        <div class="tbl-wrap" id="accountsTable" style="margin-top:12px"><p class="muted">加载中…</p></div>
+      </div>
+    </div>
     <div id="panelDocs" class="hidden"></div>
   </section>
 </main>
@@ -201,6 +221,8 @@ let copySeq = 0;
 let callsData = null;
 let abuseFormDirty = false;
 let callsLoading = false;
+let accountsData = null;
+let accountsLoading = false;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -564,6 +586,7 @@ experimental_bearer_token = "${sampleKey}"`;
     + '<li>模型停用后不再出现在 /v1/models 里，调用会返回 404（model_not_found）。</li>'
     + '<li>后台「连通率」页面实时显示每个模型和源的连通率（成功 / 上游尝试次数）、Token 消耗、平均耗时与运行状态；正在处理请求的模型/源会亮起「运行中」，统计数据保存在 data/stats.json，重启或重新部署后仍保留。</li>'
     + '<li>后台「调用记录」页面记录每次 /v1 请求的时间、状态、模型/源、Key 掩码、IP、耗时和 Token，不保存对话内容和完整 Key；支持按状态或关键词筛选，可直接对单条记录封禁 IP / Key。页面下方可配置每 Key / 每 IP 的每分钟限流、最大并发和封禁名单，默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），修改立即生效，记录保存在 data/calls.json、防滥用配置保存在 data/abuse.json。</li>'
+    + '<li>用户账号：用户可在前台注册/登录并创建个人 API 密钥（单账号最多 10 个有效密钥），调用 /v1 时用该密钥做 Bearer 鉴权；管理员可在「账号管理」查看、停用/删除账号、撤销密钥及开关自助注册。账号数据保存在 data/users.json（密码为 scrypt 哈希，密钥只保存 SHA-256 指纹和掩码）；原有 API_KEYS 环境变量继续有效。</li>'
     + '</ul></div>';
   return h;
 }
@@ -622,7 +645,7 @@ function filteredCalls() {
     if (st === 'blocked' && !(code === 403 || r.blocked)) return false;
     if (st === 'fail' && code >= 200 && code < 300) return false;
     if (q) {
-      const hay = [r.id, r.ip, r.keyMask, r.keyHash, r.model, r.resolvedModel, r.source, r.path, r.error, r.ua, r.status].join(' ').toLowerCase();
+      const hay = [r.id, r.ip, r.keyMask, r.keyHash, r.username, r.model, r.resolvedModel, r.source, r.path, r.error, r.ua, r.status].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -654,7 +677,7 @@ function renderCallsTable() {
         + '<td>' + callStatusBadge(r) + '</td>'
         + '<td><code class="mono-sm">' + esc(modelText) + '</code>' + (r.stream && r.model ? ' <span class="badge">流式</span>' : '') + '</td>'
         + '<td>' + esc(r.source || '—') + '</td>'
-        + '<td><div class="mono-sm">' + esc(r.keyMask || '无 Key') + '</div><div class="muted" style="margin:0">' + esc(r.ip || '—') + '</div></td>'
+        + '<td><div class="mono-sm">' + esc(r.keyMask || '无 Key') + (r.username ? ' <span class="badge">@' + esc(r.username) + '</span>' : '') + '</div><div class="muted" style="margin:0">' + esc(r.ip || '—') + '</div></td>'
         + '<td style="white-space:nowrap">' + esc(fmtDur(r.ms)) + '</td>'
         + '<td title="' + esc(tkTitle) + '">' + esc(tk) + '</td>'
         + '<td>' + detail + '</td>'
@@ -734,6 +757,69 @@ async function loadCalls(forceForm) {
     callsLoading = false;
   }
 }
+function fmtTime(ts) {
+  if (!ts) return '—';
+  try { return new Date(ts).toLocaleString('zh-CN', { hour12: false }); } catch { return String(ts); }
+}
+
+function renderAccounts() {
+  const el = $('#accountsTable');
+  if (!el) return;
+  if (!accountsData) { el.innerHTML = '<p class="muted">加载中…</p>'; return; }
+  const s = accountsData.summary || {};
+  const statEl = $('#accountStats');
+  if (statEl) statEl.innerHTML = '<div class="stat"><b>' + Number(s.users || 0) + '</b> 注册账号</div>'
+    + '<div class="stat"><b>' + Number(s.activeUsers || 0) + '</b> 正常账号</div>'
+    + '<div class="stat"><b>' + Number(s.keys || 0) + '</b> 有效密钥</div>';
+  const regEl = $('#allowRegistration');
+  if (regEl) regEl.checked = accountsData.allowRegistration !== false;
+  const users = accountsData.users || [];
+  if (!users.length) {
+    el.innerHTML = '<p class="muted">暂无注册用户。用户可在外面前台注册账号并生成 API 密钥。</p>';
+    return;
+  }
+  let h = '<table><thead><tr><th>账号</th><th>状态</th><th>创建 / 最近登录</th><th>API 密钥（仅掩码）</th><th>操作</th></tr></thead><tbody>';
+  for (const u of users) {
+    const active = u.status === 'active';
+    const keys = (u.keys || []).filter((k) => !k.revokedAt);
+    const keyHtml = keys.length ? keys.map((k) => '<div class="acct-key"><code class="mono-sm">' + esc(k.mask) + '</code>'
+      + '<span class="muted">' + esc(k.name) + ' · 最近使用 ' + (k.lastUsedAt ? esc(fmtAgo(k.lastUsedAt)) : '—') + '</span>'
+      + '<button data-account-act="revokeKey" data-user="' + esc(u.id) + '" data-key="' + esc(k.id) + '">撤销</button></div>').join('')
+      : '<span class="muted">无有效密钥</span>';
+    h += '<tr>'
+      + '<td><b>' + esc(u.username) + '</b><div class="muted" style="margin:0">' + esc(u.id) + '</div></td>'
+      + '<td>' + (active ? '<span class="badge st-ok">正常</span>' : '<span class="badge st-auth">已停用</span>') + '</td>'
+      + '<td>' + esc(fmtTime(u.createdAt)) + '<div class="muted" style="margin:0">登录：' + (u.lastLoginAt ? esc(fmtAgo(u.lastLoginAt)) : '—') + '</div></td>'
+      + '<td>' + keyHtml + '</td>'
+      + '<td><div class="ops"><button data-account-act="toggleStatus" data-user="' + esc(u.id) + '" data-status="' + (active ? 'disabled' : 'active') + '">' + (active ? '停用' : '启用') + '</button>'
+      + '<button class="danger" data-account-act="delUser" data-user="' + esc(u.id) + '" data-name="' + esc(u.username) + '">删除</button></div></td>'
+      + '</tr>';
+  }
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+async function loadAccounts(force) {
+  if (!key || accountsLoading) return;
+  accountsLoading = true;
+  try {
+    const data = await api('accounts');
+    accountsData = data;
+    renderAccounts();
+  } catch (e) {
+    if (e.unauthorized) {
+      key = '';
+      sessionStorage.removeItem('astra_admin_key');
+      showLogin('登录已失效，请重新输入密码');
+    } else {
+      const el = $('#accountsTable');
+      if (el) el.innerHTML = '<p class="err">加载失败：' + esc(e.message) + '</p>';
+    }
+  } finally {
+    accountsLoading = false;
+  }
+}
+
 function handleCallError(e) {
   if (e.unauthorized) {
     key = '';
@@ -745,11 +831,12 @@ function handleCallError(e) {
 }
 
 function switchTab(tab) {
-  currentTab = tab === 'docs' || tab === 'stats' || tab === 'calls' ? tab : 'models';
+  currentTab = tab === 'docs' || tab === 'stats' || tab === 'calls' || tab === 'accounts' ? tab : 'models';
   document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === currentTab));
   $('#panelModels').classList.toggle('hidden', currentTab !== 'models');
   $('#panelStats').classList.toggle('hidden', currentTab !== 'stats');
   $('#panelCalls').classList.toggle('hidden', currentTab !== 'calls');
+  $('#panelAccounts').classList.toggle('hidden', currentTab !== 'accounts');
   $('#panelDocs').classList.toggle('hidden', currentTab !== 'docs');
   if (currentTab === 'docs') renderDocs();
   if (currentTab === 'stats') renderStats();
@@ -757,6 +844,7 @@ function switchTab(tab) {
     if (callsData) applyCallsPayload(callsData, false);
     loadCalls(!callsData);
   }
+  if (currentTab === 'accounts') loadAccounts(!!accountsData);
 }
 
 $('#tabs').addEventListener('click', (ev) => {
@@ -815,6 +903,35 @@ $('#callStatusFilter').addEventListener('change', renderCallsTable);
 $('#callSearch').addEventListener('input', renderCallsTable);
 
 $('#btnReloadCalls').addEventListener('click', () => loadCalls(true));
+$('#btnReloadAccounts').addEventListener('click', () => loadAccounts(true));
+$('#btnSaveAccountSettings').addEventListener('click', async () => {
+  const btn = $('#btnSaveAccountSettings');
+  try {
+    accountsData = await api('account/settings', { allowRegistration: !!$('#allowRegistration').checked });
+    renderAccounts();
+    const old = btn.textContent;
+    btn.textContent = '已保存';
+    setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1200);
+  } catch (e) { handleCallError(e); }
+});
+$('#accountsTable').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-account-act]');
+  if (!btn) return;
+  const act = btn.dataset.accountAct;
+  try {
+    if (act === 'revokeKey') {
+      if (!confirm('确定撤销这个 API 密钥？使用该密钥的请求会立即失效。')) return;
+      accountsData = await api('account/key/revoke', { userId: btn.dataset.user, keyId: btn.dataset.key });
+    } else if (act === 'toggleStatus') {
+      const status = btn.dataset.status;
+      accountsData = await api('account/status', { userId: btn.dataset.user, status });
+    } else if (act === 'delUser') {
+      if (!confirm('确定删除账号「' + (btn.dataset.name || '') + '」及其全部 API 密钥？此操作不可恢复。')) return;
+      accountsData = await api('account/delete', { userId: btn.dataset.user });
+    }
+    renderAccounts();
+  } catch (e) { handleCallError(e); }
+});
 
 $('#btnClearCalls').addEventListener('click', async () => {
   if (!confirm('确定清空当前全部调用记录？此操作不可恢复（不影响模型配置）。')) return;
@@ -911,7 +1028,7 @@ $('#btnLogin').addEventListener('click', async () => {
 });
 $('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogin').click(); });
 $('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; switchTab('models'); showLogin(''); });
-$('#btnRefresh').addEventListener('click', () => { if (key) { boot(); if (currentTab === 'calls') loadCalls(true); } });
+$('#btnRefresh').addEventListener('click', () => { if (key) { boot(); if (currentTab === 'calls') loadCalls(true); if (currentTab === 'accounts') loadAccounts(true); } });
 $('#btnAddModel').addEventListener('click', addModel);
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
 
