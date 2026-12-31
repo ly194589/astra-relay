@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   # 跑在云主机自托管 runner（doubao-cloud-vm-astra-relay，label: astra-relay）上。
-  # 该机没有 Docker 守护进程：用 buildah（vfs 存储 + chroot 隔离）构建 linux/amd64 镜像并推送到 GHCR。
+  # 云主机环境可能没有 Docker/Buildah，因此改用 scripts/oci_push.py 直接通过 Registry HTTP API
+  # 拉取 node:22-alpine 基础镜像、追加应用层，并用 GITHUB_TOKEN 推送 ghcr.io/<repo>:latest。
   build:
     runs-on: [self-hosted, astra-relay]
     steps:
@@ -19,18 +20,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Sanity check
-        run: node --check server.js
+        run: node --check server.js && python3 -c "import requests"
 
-      - name: Login to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo -n buildah login --username "${{ github.actor }}" --password-stdin ghcr.io
-
-      - name: Build image
-        run: |
-          sudo -n buildah --storage-driver vfs bud \
-            --isolation chroot \
-            --platform linux/amd64 \
-            --format docker \
-            -t "ghcr.io/${{ github.repository }}:latest" .
-
-      - name: Push image
-        run: sudo -n buildah --storage-driver vfs push "ghcr.io/${{ github.repository }}:latest"
+      - name: Build and push image (OCI HTTP API)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/oci_push.py
