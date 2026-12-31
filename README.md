@@ -26,6 +26,7 @@
 - **调用记录**：记录每次 `/v1` 请求的时间、状态、模型/源、Key 掩码、来源 IP、耗时、Token 和错误摘要（不保存对话内容和完整 Key），后台「调用记录」页支持按状态/关键词筛选、清空；持久化到 `<DATA_DIR>/calls.json`（最多保留 2000 条，可用 `CALL_LOG_MAX` 调整）
 - **防恶意调用**：按客户端 Key / 来源 IP 的每分钟限流 + 最大并发限制，支持封禁 IP / Key（立即返回 403 `blocked_ip` / `blocked_key`）并在后台一键解封；默认启用（每 Key 300 次/分钟、每 IP 600 次/分钟、每 Key 16 并发、每 IP 32 并发），后台修改立即生效并持久化到 `<DATA_DIR>/abuse.json`
 - 数据持久化：`<DATA_DIR>/config.json`（模型与源）、`users.json`（账号与密钥）、`growth.json`（邀请、奖励与充值订单）、`ledger.json`（账单）、`stats.json`、`calls.json`、`abuse.json`
+- **Altare KV 云备份**：配置 `KV_URL` / `KV_NAMESPACE` / `KV_TOKEN` 后，上述状态文件在每次修改后自动同步到 Altare KV（全局多节点复制）；启动时若本地数据缺失或比云端旧会自动从 KV 恢复，节点挂掉重建/换节点后仍可看到数据。后台可用 `GET /admin/api/storage` 查看同步状态、`POST /admin/api/storage/sync` 手动全量同步
 
 ## 环境变量
 
@@ -35,6 +36,8 @@
 | `API_KEYS` | 允许调用 `/v1` 的客户端密钥，逗号分隔 |
 | `ADMIN_PASSWORD` | 管理后台 `/admin` 的登录密码 |
 | `DATA_DIR` | 数据目录，默认优先 `/data`，不可写则用 `./data` |
+| `KV_URL` / `KV_NAMESPACE` / `KV_TOKEN` | Altare KV 云备份地址、命名空间 ID 与读写令牌（`altr kv attach` 自动注入）；未配置时仅本地持久化 |
+| `KV_PREFIX` | KV 中状态键前缀，默认 `state` |
 | `UPSTREAM_BASE_URL` / `UPSTREAM_API_KEY` / `MODELS` | 仅**首次启动**（还没有 `config.json` 时）用于生成初始模型和默认源；之后以配置文件为准 |
 | `FAILOVER_COOLDOWN_SEC` | 源失败后的基础冷却秒数，默认 `60` |
 | `FAILOVER_MAX_COOLDOWN_SEC` | 冷却上限秒数，默认 `600` |

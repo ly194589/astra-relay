@@ -9,8 +9,9 @@ const randomCode = () => crypto.randomBytes(5).toString('hex').toUpperCase();
 const MAX_STORED_ORDERS = 50000;
 
 export class GrowthStore {
-  constructor(file, { dailyInviteLimit = 10, now = () => Date.now(), identitySecret = '' } = {}) {
+  constructor(file, { dailyInviteLimit = 10, now = () => Date.now(), identitySecret = '', onSave = null } = {}) {
     this.file = file;
+    this.onSave = typeof onSave === 'function' ? onSave : null;
     this.dailyInviteLimit = dailyInviteLimit;
     this.now = now;
     this.identitySecret = String(identitySecret || '');
@@ -56,6 +57,7 @@ export class GrowthStore {
     const temp = `${this.file}.tmp`;
     fs.writeFileSync(temp, JSON.stringify({ ...this.data, updatedAt: this.now() }, null, 2), { mode: 0o600 });
     fs.renameSync(temp, this.file);
+    try { if (this.onSave) this.onSave(); } catch {}
   }
 
   commitMutation(mutator, { accountIds = [], entries = false, identityClaims = false, inviteEvents = false, remainingRows = [] } = {}) {

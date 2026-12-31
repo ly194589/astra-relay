@@ -157,6 +157,215 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+
+// ---------------------------------------------------------------- Altare KV 云备份（节点丢失/换节点后自动恢复数据）
+// 把 /data 下的状态文件（配置、账号、账单、成长奖励、统计、调用记录、风控）同步到 Altare KV；
+// 启动时若本地文件缺失或比 KV 旧，则先从 KV 恢复，保证节点挂掉后重建仍能看到数据。
+const KV_URL = (process.env.KV_URL || 'https://kv.altare.global').trim().replace(/\/+$/, '');
+const KV_NAMESPACE = (process.env.KV_NAMESPACE || '').trim();
+const KV_TOKEN = (process.env.KV_TOKEN || '').trim();
+const KV_PREFIX = (process.env.KV_PREFIX || 'state').trim().replace(/^\/+|\/+$/g, '') || 'state';
+const KV_ENABLED = !!(KV_NAMESPACE && KV_TOKEN);
+const KV_STATE_FILES = ['config.json', 'users.json', 'ledger.json', 'growth.json', 'stats.json', 'calls.json', 'abuse.json'];
+const KV_SYNC_DEBOUNCE_MS = Math.max(1000, Number(process.env.KV_SYNC_DEBOUNCE_MS || 3000) || 3000);
+const KV_SYNC_MIN_INTERVAL_MS = Math.max(0, Number(process.env.KV_SYNC_MIN_INTERVAL_MS || 15000) || 15000);
+const kvState = {
+  enabled: KV_ENABLED,
+  lastSyncAt: 0,
+  lastSyncOkAt: 0,
+  lastRestoreAt: 0,
+  lastError: '',
+  restored: [],
+  syncing: false,
+  syncedKeys: [],
+  pending: [],
+};
+const kvDirty = new Set();
+let kvSyncTimer = null;
+let kvSyncRunning = null;
+let kvResyncQueued = false;
+let kvLastUploadAt = 0;
+let kvFailCount = 0;
+
+function kvUrlFor(suffix) {
+  return `${KV_URL}/v1/ns/${encodeURIComponent(KV_NAMESPACE)}${suffix}`;
+}
+function kvHeaders(extra) {
+  return { authorization: `Bearer ${KV_TOKEN}`, ...(extra || {}) };
+}
+function kvKeyOf(file) { return `${KV_PREFIX}/${file}`; }
+function storageStatus() {
+  return {
+    enabled: KV_ENABLED,
+    url: KV_URL,
+    namespace: KV_NAMESPACE,
+    prefix: KV_PREFIX,
+    files: KV_STATE_FILES,
+    lastSyncAt: kvState.lastSyncAt,
+    lastSyncOkAt: kvState.lastSyncOkAt,
+    lastRestoreAt: kvState.lastRestoreAt,
+    lastError: kvState.lastError,
+    restored: kvState.restored,
+    syncing: kvState.syncing,
+    pending: [...kvDirty],
+    syncedKeys: kvState.syncedKeys,
+  };
+}
+
+async function kvRestoreOnStartup() {
+  if (!KV_ENABLED) return;
+  const metaByName = new Map();
+  try {
+    const r = await fetch(kvUrlFor(`/keys?prefix=${encodeURIComponent(KV_PREFIX + '/')}&limit=100`), {
+      headers: kvHeaders(),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) throw new Error(`KV 列出键失败 HTTP ${r.status}`);
+    const j = await r.json();
+    for (const k of (j.keys || [])) if (k && typeof k.name === 'string') metaByName.set(k.name, k);
+  } catch (e) {
+    kvState.lastError = String((e && e.message) || e);
+    console.error('[astra-relay] KV 启动恢复失败（不影响启动）:', kvState.lastError);
+    return;
+  }
+  for (const file of KV_STATE_FILES) {
+    const key = kvKeyOf(file);
+    const localFile = path.join(DATA_DIR, file);
+    let localMtime = 0;
+    try { localMtime = fs.statSync(localFile).mtimeMs; } catch {}
+    const meta = metaByName.get(key);
+    if (!meta) {
+      // KV 里还没有这个文件：把本地已有的数据补传上去
+      if (localMtime) kvDirty.add(file);
+      continue;
+    }
+    const remoteSavedAt = Number(meta.metadata && meta.metadata.savedAt) || 0;
+    if (localMtime && remoteSavedAt && localMtime > remoteSavedAt) {
+      // 本地比云端新（例如上次退出前还没同步完）：保留本地并补传
+      kvDirty.add(file);
+      continue;
+    }
+    try {
+      const vr = await fetch(kvUrlFor(`/values/${encodeURIComponent(key)}`), {
+        headers: kvHeaders(),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (vr.status === 404) { if (localMtime) kvDirty.add(file); continue; }
+      if (!vr.ok) throw new Error(`HTTP ${vr.status}`);
+      const text = await vr.text();
+      JSON.parse(text); // 只恢复合法的 JSON，避免坏数据覆盖本地
+      const tmp = localFile + '.kv.tmp';
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, localFile);
+      kvState.restored.push(file);
+    } catch (e) {
+      kvState.lastError = `恢复 ${file} 失败: ${String((e && e.message) || e)}`;
+      console.error('[astra-relay]', kvState.lastError);
+    }
+  }
+  kvState.lastRestoreAt = Date.now();
+  if (kvState.restored.length) {
+    console.log(`[astra-relay] KV 已恢复状态文件: ${kvState.restored.join(', ')}`);
+  }
+}
+
+function markKvDirty(file) {
+  if (!KV_ENABLED || !KV_STATE_FILES.includes(file)) return;
+  kvDirty.add(file);
+  scheduleKvSync();
+}
+
+function scheduleKvSync(delayMs) {
+  if (!KV_ENABLED) return;
+  const delay = Number.isFinite(delayMs) ? delayMs : KV_SYNC_DEBOUNCE_MS;
+  if (kvSyncTimer) clearTimeout(kvSyncTimer);
+  kvSyncTimer = setTimeout(() => {
+    kvSyncTimer = null;
+    syncStateToKv().catch(() => {});
+  }, Math.max(0, delay));
+  if (kvSyncTimer && typeof kvSyncTimer.unref === 'function') kvSyncTimer.unref();
+}
+
+async function syncStateToKv(force) {
+  if (!KV_ENABLED) return { ok: false, error: 'KV 未配置（缺少 KV_NAMESPACE / KV_TOKEN）', storage: storageStatus() };
+  if (kvSyncRunning) {
+    kvResyncQueued = true;
+    return kvSyncRunning;
+  }
+  const files = force ? KV_STATE_FILES.slice() : [...kvDirty];
+  if (!files.length) return { ok: true, skipped: true, storage: storageStatus() };
+  const wait = force ? 0 : (kvLastUploadAt + KV_SYNC_MIN_INTERVAL_MS - Date.now());
+  if (wait > 0) {
+    scheduleKvSync(wait);
+    return { ok: true, deferred: true, waitMs: wait, storage: storageStatus() };
+  }
+  kvSyncRunning = (async () => {
+    kvState.syncing = true;
+    try {
+      const items = [];
+      for (const file of files) {
+        const p = path.join(DATA_DIR, file);
+        let st;
+        try { st = fs.statSync(p); } catch { continue; }
+        const content = fs.readFileSync(p, 'utf8');
+        JSON.parse(content); // 只上传合法 JSON
+        items.push({ key: kvKeyOf(file), value: content, metadata: { savedAt: Math.round(st.mtimeMs) } });
+      }
+      if (!items.length) {
+        for (const f of files) kvDirty.delete(f);
+        return { ok: true, empty: true, storage: storageStatus() };
+      }
+      const r = await fetch(kvUrlFor('/bulk'), {
+        method: 'PUT',
+        headers: kvHeaders({ 'content-type': 'application/json' }),
+        body: JSON.stringify(items),
+        signal: AbortSignal.timeout(20000),
+      });
+      const raw = await r.text();
+      if (!r.ok) throw new Error(`KV 写入失败 HTTP ${r.status}: ${raw.slice(0, 200)}`);
+      let j = {};
+      try { j = JSON.parse(raw); } catch {}
+      if (Array.isArray(j.unsuccessful_keys) && j.unsuccessful_keys.length) {
+        throw new Error('KV 部分键写入失败: ' + j.unsuccessful_keys.join(', '));
+      }
+      const uploaded = new Set(items.map((it) => it.key));
+      for (const f of files) if (uploaded.has(kvKeyOf(f))) kvDirty.delete(f);
+      kvLastUploadAt = Date.now();
+      kvState.lastSyncAt = kvLastUploadAt;
+      kvState.lastSyncOkAt = kvLastUploadAt;
+      kvState.lastError = '';
+      kvState.syncedKeys = items.map((it) => it.key);
+      kvFailCount = 0;
+      return { ok: true, uploaded: kvState.syncedKeys, storage: storageStatus() };
+    } catch (e) {
+      kvState.lastSyncAt = Date.now();
+      kvState.lastError = String((e && e.message) || e);
+      kvFailCount++;
+      // 失败保留 dirty，指数退避重试（最长 60 秒）
+      const backoff = Math.min(60000, 3000 * Math.pow(2, Math.min(5, kvFailCount - 1)));
+      scheduleKvSync(backoff);
+      console.error('[astra-relay] KV 同步失败，稍后重试:', kvState.lastError);
+      return { ok: false, error: kvState.lastError, storage: storageStatus() };
+    } finally {
+      kvState.syncing = false;
+      if (kvResyncQueued) {
+        kvResyncQueued = false;
+        scheduleKvSync(500);
+      }
+    }
+  })();
+  try {
+    return await kvSyncRunning;
+  } finally {
+    kvSyncRunning = null;
+  }
+}
+
+await kvRestoreOnStartup();
+if (KV_ENABLED) {
+  console.log(`[astra-relay] KV 云备份已启用: ${KV_URL} ns=${KV_NAMESPACE} prefix=${KV_PREFIX}`);
+  scheduleKvSync(4000);
+}
 const mpayEnv = mpayConfigFromEnv();
 const mpayCallbackNonceGuard = new MpayNonceGuard();
 const activeMpayOrderSlots = new Map();
@@ -201,7 +410,7 @@ function loadConfig() {
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`[astra-relay] 无法读取配置文件 ${CONFIG_FILE}: ${error.message}`);
     const c = seedConfig();
-    try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2), { flag: 'wx' }); }
+    try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2), { flag: 'wx' }); markKvDirty('config.json'); }
     catch (writeError) { if (writeError.code !== 'EEXIST') throw writeError; }
     return c;
   }
@@ -234,6 +443,7 @@ function saveConfig() {
   const tmp = CONFIG_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
   fs.renameSync(tmp, CONFIG_FILE);
+  markKvDirty('config.json');
 }
 
 // ---------------------------------------------------------------- 模型费率与计费账单
@@ -321,6 +531,7 @@ function saveLedgerNow() {
     const tmp = LEDGER_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), records: ledger }));
     fs.renameSync(tmp, LEDGER_FILE);
+    markKvDirty('ledger.json');
   } catch (e) { console.error('[astra-relay] 写账单流水失败:', e.message); }
 }
 function saveLedgerSoon() {
@@ -568,6 +779,7 @@ function saveAccountsNow() {
   const tmp = USERS_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(accounts, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, USERS_FILE);
+  markKvDirty('users.json');
 }
 function saveAccountsSoon() {
   if (accountsSaveTimer) return;
@@ -585,6 +797,7 @@ function loadAccounts() {
     if (error.code !== 'ENOENT') throw new Error(`[astra-relay] 无法读取账号文件 ${USERS_FILE}: ${error.message}`);
     const fresh = { version: 1, allowRegistration: true, secret: crypto.randomBytes(32).toString('hex'), users: [] };
     fs.writeFileSync(USERS_FILE, JSON.stringify(fresh, null, 2), { mode: 0o600, flag: 'wx' });
+    markKvDirty('users.json');
     return fresh;
   }
   let j;
@@ -621,6 +834,7 @@ function loadAccounts() {
   const temp = USERS_FILE + '.tmp';
   fs.writeFileSync(temp, JSON.stringify(j, null, 2), { mode: 0o600 });
   fs.renameSync(temp, USERS_FILE);
+  markKvDirty('users.json');
   return j;
 }
 
@@ -628,6 +842,7 @@ let accounts = loadAccounts();
 const growthStore = new GrowthStore(path.join(DATA_DIR, 'growth.json'), {
   dailyInviteLimit: Math.max(1, Math.min(100, Number(process.env.INVITE_DAILY_LIMIT || 10) || 10)),
   identitySecret: accounts.secret,
+  onSave: () => markKvDirty('growth.json'),
 });
 
 function registrationOpen() { return accounts.allowRegistration !== false; }
@@ -974,6 +1189,7 @@ function saveStatsSoon() {
       const tmp = STATS_FILE + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), sources }));
       fs.renameSync(tmp, STATS_FILE);
+      markKvDirty('stats.json');
     } catch {}
   }, 800);
   if (statsSaveTimer && typeof statsSaveTimer.unref === 'function') statsSaveTimer.unref();
@@ -1139,6 +1355,7 @@ function saveCallLogSoon() {
       const tmp = CALLS_FILE + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), calls: callLog }));
       fs.renameSync(tmp, CALLS_FILE);
+      markKvDirty('calls.json');
     } catch (e) { console.error('[astra-relay] 写调用记录失败:', e.message); }
   }, 800);
   if (callsSaveTimer && typeof callsSaveTimer.unref === 'function') callsSaveTimer.unref();
@@ -1251,6 +1468,7 @@ function saveAbuse() {
     const tmp = ABUSE_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), ...abuse }, null, 2));
     fs.renameSync(tmp, ABUSE_FILE);
+    markKvDirty('abuse.json');
   } catch (e) { console.error('[astra-relay] 写防滥用配置失败:', e.message); }
 }
 
@@ -1727,6 +1945,10 @@ async function handleAdminApi(req, res, u) {
     return sendJson(res, 200, { ok: true, dailyInviteLimit: growthStore.dailyInviteLimit, orders: recentOrders, accounts: accountsWithWallet, blacklist: growthStore.data.blacklist });
   }
 
+  if (req.method === 'GET' && u.pathname === '/admin/api/storage') {
+    return sendJson(res, 200, { ok: true, ...storageStatus() });
+  }
+
   if (req.method === 'GET' && u.pathname === '/admin/api/billing') {
     const limit = clampInt(u.searchParams.get('limit'), 100, 1, 1000);
     const rows = filterLedger({ userId: u.searchParams.get('userId') || '', days: Number(u.searchParams.get('days')) || 0 });
@@ -1747,6 +1969,11 @@ async function handleAdminApi(req, res, u) {
   if (body === null) return sendJson(res, 400, { error: { message: '请求体必须是 JSON' } });
 
   try {
+    if (action === 'storage/sync') {
+      const r = await syncStateToKv(true);
+      return sendJson(res, r.ok ? 200 : 502, { ok: !!r.ok, error: r.error || '', uploaded: r.uploaded || [], storage: r.storage || storageStatus() });
+    }
+
     if (action === 'model/add') {
       const id = String(body.id || '').trim();
       if (!id) return sendJson(res, 400, { error: { message: '模型名不能为空' } });
