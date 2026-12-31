@@ -747,6 +747,7 @@ function loginThrottleRemaining(ip) {
 function noteLoginFailure(ip) {
   const now = Date.now();
   const e = loginFailMap.get(ip);
+  if (!e && loginFailMap.size >= 10000) loginFailMap.delete(loginFailMap.keys().next().value);
   if (!e || now > e.resetAt) loginFailMap.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
   else e.count++;
 }
@@ -754,9 +755,20 @@ function clearLoginFailures(ip) { loginFailMap.delete(ip); }
 function registerRateLimited(ip) {
   const now = Date.now();
   const arr = (registerHitMap.get(ip) || []).filter((t) => t > now - 60 * 60 * 1000);
+  if (!registerHitMap.has(ip) && registerHitMap.size >= 10000) registerHitMap.delete(registerHitMap.keys().next().value);
   if (arr.length >= 20) { registerHitMap.set(ip, arr); return true; }
   arr.push(now); registerHitMap.set(ip, arr); return false;
 }
+const authMapCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [ip, entry] of loginFailMap) if (entry.resetAt <= now) loginFailMap.delete(ip);
+  for (const [ip, hits] of registerHitMap) {
+    const active = hits.filter((ts) => ts > now - 60 * 60 * 1000);
+    if (active.length) registerHitMap.set(ip, active);
+    else registerHitMap.delete(ip);
+  }
+}, 10 * 60 * 1000);
+if (typeof authMapCleanupTimer.unref === 'function') authMapCleanupTimer.unref();
 
 // ---------------------------------------------------------------- 流量/连通率统计（持久化到 DATA_DIR/stats.json）
 
@@ -1327,17 +1339,43 @@ function clientKeys() {
   return [...envApiKeys, ...(config.clientKeys || [])];
 }
 
+const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const adminSessions = new Map();
+function createAdminSession() {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  for (const [hash, expiresAt] of adminSessions) if (expiresAt <= now) adminSessions.delete(hash);
+  while (adminSessions.size >= 1000) adminSessions.delete(adminSessions.keys().next().value);
+  adminSessions.set(sha256Full(token), now + ADMIN_SESSION_TTL_MS);
+  return token;
+}
+function adminSessionHashFromRequest(req) {
+  const ck = String(req.headers.cookie || '');
+  const m = /(?:^|;\s*)astra_admin=([^;]+)/.exec(ck);
+  if (!m) return '';
+  try { return sha256Full(decodeURIComponent(m[1])); } catch { return ''; }
+}
+function adminSessionCookie(req, token, maxAgeSec) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const secure = (req.socket && req.socket.encrypted) || forwardedProto === 'https' ? '; Secure' : '';
+  return `astra_admin=${encodeURIComponent(token)}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
+}
+function legacyAdminCookieClear(req) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const secure = (req.socket && req.socket.encrypted) || forwardedProto === 'https' ? '; Secure' : '';
+  return `astra_admin=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
+}
+
 function authorizedAdmin(req) {
   const pw = getAdminPassword();
   if (!pw) return false;
   const h = req.headers['x-admin-key'];
   if (typeof h === 'string' && safeEq(h, pw)) return true;
-  const ck = req.headers.cookie || '';
-  const m = /(?:^|;\s*)astra_admin=([^;]+)/.exec(ck);
-  if (m) {
-    try { if (safeEq(decodeURIComponent(m[1]), pw)) return true; } catch {}
-  }
-  return false;
+  const hash = adminSessionHashFromRequest(req);
+  if (!hash) return false;
+  const expiresAt = adminSessions.get(hash) || 0;
+  if (expiresAt <= Date.now()) { adminSessions.delete(hash); return false; }
+  return true;
 }
 
 function joinUpstreamUrl(baseUrl, pathname, search) {
@@ -1462,9 +1500,21 @@ async function handleAdminApi(req, res, u) {
     const body = await readJsonBody(req);
     if (!body || typeof body.password !== 'string') return sendJson(res, 400, { error: { message: '缺少 password' } });
     if (!safeEq(body.password.trim(), getAdminPassword())) return sendJson(res, 401, { error: { message: '密码不正确' } });
+    const token = createAdminSession();
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
-      'set-cookie': `astra_admin=${encodeURIComponent(getAdminPassword())}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+      'set-cookie': [adminSessionCookie(req, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)), legacyAdminCookieClear(req)],
+      ...CORS,
+    });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === 'POST' && u.pathname === '/admin/api/logout') {
+    const hash = adminSessionHashFromRequest(req);
+    if (hash) adminSessions.delete(hash);
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': [adminSessionCookie(req, '', 0), legacyAdminCookieClear(req)],
       ...CORS,
     });
     return res.end(JSON.stringify({ ok: true }));
@@ -4106,8 +4156,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.requestTimeout = 0;
-server.headersTimeout = 0;
+// 仅限制客户端请求头和请求体接收时间。保持 server.timeout=0，避免长 SSE 响应被主动中断。
+server.requestTimeout = 5 * 60 * 1000;
+server.headersTimeout = 60 * 1000;
 server.timeout = 0;
 server.keepAliveTimeout = 65000;
 

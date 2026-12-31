@@ -44,6 +44,7 @@
 ## 管理后台 API（`/admin/api/*`，需 `x-admin-key: <ADMIN_PASSWORD>` 或登录 cookie）
 
 - `POST /admin/api/login` `{password}`
+- `POST /admin/api/logout` 用于撤销当前浏览器管理员会话
 - `GET  /admin/api/state`
 - `POST /admin/api/model/add` `{id}` / `model/update` `{id, enabled}` / `model/delete` `{id}` / `model/merge` `{fromId, toId}`（源并入 `toId` 并去重，旧 ID 保留为兼容别名）
 - `POST /admin/api/source/add` `{modelId, name, baseUrl, apiKey, model, headers?}`（`headers` 为可选对象，如 `{"origin":"https://example.com","referer":"https://example.com/"}`，用于需要浏览器来源头的上游）

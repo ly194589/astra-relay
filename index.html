@@ -296,6 +296,63 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 .ip-box.cur { border-color:rgba(52,211,153,.45); background:rgba(16,185,129,.06); }
 .agent-tab-bar { display:flex; gap:8px; flex-wrap:wrap; }
 .mono-sm { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; }
+
+/* 视觉与可用性收尾 */
+:root { color-scheme: dark; --line:rgba(148,163,184,.16); --line-strong:rgba(148,163,184,.28); }
+::selection { color:#fff; background:rgba(124,108,255,.42); }
+* { scrollbar-color:rgba(124,108,255,.38) rgba(2,6,23,.28); scrollbar-width:thin; }
+button, a, input, select, textarea { -webkit-tap-highlight-color:transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+  outline:2px solid #a99eff; outline-offset:3px;
+}
+.card { border-color:rgba(148,163,184,.15); box-shadow:0 18px 50px -34px rgba(0,0,0,.86), inset 0 1px rgba(255,255,255,.018); }
+.card-head { min-width:0; }
+.btn { min-height:36px; }
+.btn.sm { min-height:30px; }
+.input:hover { border-color:rgba(148,163,184,.4); }
+.composer-box:focus-within { border-color:rgba(124,108,255,.62); box-shadow:0 0 0 3px rgba(124,108,255,.11); }
+.modal { max-height:calc(100vh - 32px); max-height:calc(100dvh - 32px); overflow-y:auto; }
+.table-wrap { scrollbar-gutter:stable; }
+.tbl th { position:sticky; top:0; z-index:1; }
+.model-card { background:linear-gradient(155deg,rgba(19,28,50,.88),rgba(12,19,36,.82)); }
+.model-card:hover { box-shadow:0 22px 52px -32px rgba(124,108,255,.38); }
+.status-pill { white-space:nowrap; }
+@media (max-width:820px) {
+  .topbar { padding-left:max(14px,env(safe-area-inset-left)); padding-right:max(14px,env(safe-area-inset-right)); }
+  .content { padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
+  .chat-shell { height:calc(100vh - 60px - 34px); height:calc(100dvh - 60px - 34px - env(safe-area-inset-bottom)); min-height:0; }
+  .chat-scroll { padding:18px 14px 10px; }
+  .chat-composer { padding-left:12px; padding-right:12px; }
+}
+@media (max-width:560px) {
+  .topbar { gap:8px; }
+  .topbar-right { gap:6px; }
+  .topbar-right .btn { padding-left:9px; padding-right:9px; }
+  .content { padding-left:12px; padding-right:12px; }
+  .card-pad { padding:16px; }
+  .card-head { padding:15px 16px 0; }
+  .hero { padding:20px 17px; }
+  .hero-actions { gap:8px; }
+  .quick-bar { align-items:stretch; flex-direction:column; gap:8px; }
+  .quick-bar .btn { align-self:flex-start; }
+  .pager { padding-left:16px; padding-right:16px; }
+  .chat-toolbar { padding:10px 12px; }
+  .chat-toolbar .flex { min-width:0; }
+  .chat-toolbar select { max-width:min(52vw,190px); }
+  .rate-hint { width:100%; }
+  .msg-bubble { max-width:100%; }
+  .msg-main { max-width:calc(100% - 42px); }
+  .modal { padding:22px 18px; border-radius:17px; }
+}
+@media (max-width:360px) {
+  .grid-4 { grid-template-columns:1fr; }
+  .topbar .page-title { font-size:14px; }
+  .status-pill { padding:6px; }
+  .chat-toolbar { align-items:flex-start; }
+}
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+}
 </style>
 </head>
 <body>
@@ -346,7 +403,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   <div class="main-wrap">
     <header class="topbar">
       <div class="topbar-left">
-        <button class="hamburger" id="btnMenu" type="button" aria-label="菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <button class="hamburger" id="btnMenu" type="button" aria-label="菜单" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <div>
           <h1 class="page-title" id="pageTitle">概览</h1>
           <div class="page-sub" id="pageSub">查看用量、费用与模型状态</div>
@@ -827,9 +884,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 
 <!-- 登录 / 注册弹窗 -->
 <div class="modal-mask hidden" id="authModal">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
     <button class="modal-close" type="button" id="btnAuthClose" aria-label="关闭">×</button>
-    <h3>账号中心</h3>
+    <h3 id="authModalTitle">账号中心</h3>
     <p class="muted small" style="margin:0;">登录后管理密钥、查看个人调用量与费用账单</p>
     <div class="tabs" id="authTabs">
       <button class="tab-btn active" data-auth-tab="login" type="button">登录</button>
@@ -838,17 +895,17 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 
     <form id="loginForm">
       <div id="authMsg"></div>
-      <div class="field"><label>用户名</label><input class="input" id="loginUser" required autocomplete="username" placeholder="请输入用户名"></div>
-      <div class="field"><label>密码</label><input class="input" type="password" id="loginPass" required autocomplete="current-password" placeholder="请输入密码"></div>
+      <div class="field"><label for="loginUser">用户名</label><input class="input" id="loginUser" required autocomplete="username" placeholder="请输入用户名"></div>
+      <div class="field"><label for="loginPass">密码</label><input class="input" type="password" id="loginPass" required autocomplete="current-password" placeholder="请输入密码"></div>
       <button class="btn primary" type="submit" id="btnLoginSubmit" style="width:100%;margin-top:4px;">登 录</button>
       <p class="muted small" style="margin:14px 0 0;text-align:center;">还没有账号？<a href="javascript:void(0)" data-auth-tab="register" style="color:#a5b4fc;">提交注册申请</a></p>
     </form>
 
     <form id="registerForm" class="hidden">
       <div id="regMsg"></div>
-      <div class="field"><label>设置用户名（2-32 个字符）</label><input class="input" id="regUser" required minlength="2" maxlength="32" autocomplete="username" placeholder="字母、数字、下划线或中文均可"></div>
-      <div class="field"><label>设置密码（至少 6 位）</label><input class="input" type="password" id="regPass" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="至少 6 位密码"></div>
-      <div class="field"><label>确认密码</label><input class="input" type="password" id="regPass2" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"></div>
+      <div class="field"><label for="regUser">设置用户名（2-32 个字符）</label><input class="input" id="regUser" required minlength="2" maxlength="32" autocomplete="username" placeholder="字母、数字、下划线或中文均可"></div>
+      <div class="field"><label for="regPass">设置密码（至少 6 位）</label><input class="input" type="password" id="regPass" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="至少 6 位密码"></div>
+      <div class="field"><label for="regPass2">确认密码</label><input class="input" type="password" id="regPass2" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"></div>
       <button class="btn primary" type="submit" id="btnRegSubmit" style="width:100%;margin-top:4px;">提交注册申请</button>
       <p class="muted small" style="margin:12px 0 0;line-height:1.6;">说明：注册采用管理员审核制。提交申请后需管理员在后台审核通过，您才能登录并创建 API 密钥，系统不会直接发放密钥。</p>
     </form>
@@ -869,7 +926,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 
 <!-- 通用确认/输入弹窗 -->
 <div class="modal-mask hidden" id="miniModal">
-  <div class="modal" style="max-width:400px;">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="miniTitle" style="max-width:400px;">
     <h3 id="miniTitle">确认</h3>
     <p class="muted small" id="miniDesc" style="margin:8px 0 14px;"></p>
     <div class="field hidden" id="miniInputWrap"><input class="input mono" id="miniInput" placeholder="sk-..."></div>
@@ -1041,7 +1098,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
       const j = await r.json();
       state.online = j && j.status === 'ok';
       const list = Array.isArray(j.models) ? j.models.filter(Boolean) : [];
-      const models = list.includes('auto') ? list : (list.length ? ['auto', ...list] : ['auto', ...FALLBACK_MODELS]);
+      const models = list.includes('auto') ? list : (list.length ? ['auto', ...list] : []);
       state.models = models;
       if (j.pricing) state.pricing = j.pricing;
       if (j.registration !== undefined) state.allowRegistration = !!j.registration;
@@ -1050,9 +1107,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     }
     if (!state.models.includes(state.model)) state.model = state.models[0] || 'auto';
     $('statusDot').className = 'dot' + (state.online ? '' : ' off');
-    $('statusTxt').textContent = state.online ? `服务正常 · ${state.models.length} 模型` : '服务异常';
-    $('ovModels').textContent = state.models.length ? String(state.models.length - 1 || state.models.length) : '—';
-    $('ovModelsSub').textContent = `${state.models.length} 个可调用入口（含 auto 路由）`;
+    const availableModelCount = state.models.filter((m) => m !== 'auto').length;
+    $('statusTxt').textContent = state.online ? (availableModelCount ? `服务正常 · ${availableModelCount} 模型` : '服务在线 · 未配置模型') : '服务异常';
+    $('ovModels').textContent = String(availableModelCount);
+    $('ovModelsSub').textContent = availableModelCount ? `${availableModelCount} 个模型可用，支持 auto 智能路由` : '后台尚未配置可用模型';
     $('currencyBadge').textContent = `费率单位：${curSym()} / 百万 Token`;
     populateModelSelectors();
     renderModelsGrid();
@@ -1105,7 +1163,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   }
 
   // ---------- 路由与导航 ----------
-  function closeSidebar() { $('sidebar').classList.remove('open'); $('sideMask').classList.remove('show'); }
+  function closeSidebar() { $('sidebar').classList.remove('open'); $('sideMask').classList.remove('show'); $('btnMenu').setAttribute('aria-expanded', 'false'); }
   function navigate(view, opts) {
     const meta = VIEWS[view] || VIEWS.overview;
     if (meta.auth && !state.user) {
@@ -1126,7 +1184,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   function applyView() {
     const meta = VIEWS[state.view] || VIEWS.overview;
     document.querySelectorAll('.view').forEach((el) => el.classList.toggle('active', el.id === 'view-' + state.view));
-    document.querySelectorAll('.nav-item[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === state.view));
+    document.querySelectorAll('.nav-item[data-nav]').forEach((el) => {
+      const active = el.dataset.nav === state.view;
+      el.classList.toggle('active', active);
+      if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+    });
     $('pageTitle').textContent = meta.title;
     $('pageSub').textContent = meta.sub;
     if (state.view === 'billing' && state.user) loadBilling(false);
@@ -1223,7 +1285,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
       $('ovRank').innerHTML = state.models.filter((m) => m !== 'auto').slice(0, 5).map((m) => {
         const p = modelPrice(m);
         return `<div class="flex between" style="padding:9px 0;border-bottom:1px solid rgba(148,163,184,.08);font-size:12.5px;"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(m)}</span><span class="muted tnum">${curSym()}${fmtRate(p.input)}/${fmtRate(p.output)}</span></div>`;
-      }).join('');
+      }).join('') || '<div class="small muted" style="padding:16px 0;">当前尚未配置在线模型。</div>';
     }
   }
 
@@ -1235,9 +1297,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   }
   function renderChatModelSelect() {
     const sel = $('chatModel');
-    const opts = state.models.map((m) => `<option value="${esc(m)}">${esc(m)}${m === 'auto' ? '（智能路由）' : ''}</option>`).join('');
+    const opts = state.models.length
+      ? state.models.map((m) => `<option value="${esc(m)}">${esc(m)}${m === 'auto' ? '（智能路由）' : ''}</option>`).join('')
+      : '<option value="auto">暂无可用模型</option>';
     if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; }
-    sel.value = state.model;
+    sel.disabled = !state.models.length;
+    sel.value = state.models.length ? state.model : 'auto';
+    if (!state.models.length) { $('chatRateHint').textContent = '管理员尚未配置可用模型'; return; }
     const p = modelPrice(state.model);
     $('chatRateHint').textContent = `入 ${curSym()}${fmtRate(p.input)}/M · 出 ${curSym()}${fmtRate(p.output)}/M${p.perCall ? ` · 按次 ${curSym()}${fmtRate(p.perCall)}` : ''}`;
   }
@@ -1260,7 +1326,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
       return (x.id + ' ' + x.info.tag + ' ' + x.info.desc).toLowerCase().includes(q);
     });
     $('modelCountLabel').textContent = `共 ${state.models.length} 个模型 · 显示 ${items.length} 个`;
-    if (!items.length) { $('modelGrid').innerHTML = `<div class="card card-pad" style="grid-column:1/-1;text-align:center;color:var(--muted);">没有匹配的模型</div>`; return; }
+    if (!items.length) {
+      const emptyMsg = state.models.length ? '没有匹配的模型' : '当前没有可用模型。管理员添加并启用模型与上游源后，这里会显示模型费率。';
+      $('modelGrid').innerHTML = `<div class="card card-pad" style="grid-column:1/-1;text-align:center;color:var(--muted);">${emptyMsg}</div>`;
+      $('modelCountLabel').textContent = '暂无可用模型';
+      return;
+    }
     $('modelGrid').innerHTML = items.map((x) => {
       const p = x.price, free = p.input === 0 && p.output === 0 && !p.perCall;
       return `<div class="card model-card">
@@ -1431,11 +1502,18 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   }
 
   // ---------- 登录 / 注册 ----------
+  let authReturnFocus = null;
+  let miniReturnFocus = null;
   function openAuthModal(mode) {
+    if ($('authModal').classList.contains('hidden')) authReturnFocus = document.activeElement;
     $('authModal').classList.remove('hidden');
     setAuthMode(mode || 'login');
   }
-  function closeAuthModal() { $('authModal').classList.add('hidden'); }
+  function closeAuthModal() {
+    $('authModal').classList.add('hidden');
+    if (authReturnFocus && authReturnFocus.isConnected) authReturnFocus.focus();
+    authReturnFocus = null;
+  }
   function setAuthMode(mode) {
     state.authMode = mode;
     if (!state.allowRegistration && mode === 'register') mode = 'login';
@@ -1722,17 +1800,21 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   // ---------- 通用确认弹窗 ----------
   let miniResolve = null;
   function askMini(title, desc, inputVal, withInput) {
+    if ($('miniModal').classList.contains('hidden')) miniReturnFocus = document.activeElement;
     $('miniTitle').textContent = title;
     $('miniDesc').textContent = desc || '';
     $('miniInputWrap').classList.toggle('hidden', !withInput);
-    if (withInput) { $('miniInput').value = inputVal || ''; setTimeout(() => $('miniInput').focus(), 40); }
+    if (withInput) $('miniInput').value = inputVal || '';
     $('miniModal').classList.remove('hidden');
+    setTimeout(() => (withInput ? $('miniInput') : $('miniOk')).focus(), 40);
     return new Promise((resolve) => { miniResolve = resolve; });
   }
   function closeMini(val) {
     $('miniModal').classList.add('hidden');
     const r = miniResolve; miniResolve = null;
     if (r) r(val);
+    if (miniReturnFocus && miniReturnFocus.isConnected) miniReturnFocus.focus();
+    miniReturnFocus = null;
   }
 
   // ---------- 在线对话（流式 + Markdown） ----------
@@ -1899,6 +1981,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     const input = $('promptInput');
     const text = input.value.trim();
     if (!text) return;
+    if (!state.models.length) {
+      toast('当前服务尚未配置可用模型，请稍后再试');
+      return;
+    }
     if (!state.key) {
       toast(state.user ? '请先选择一个可用密钥用于对话' : '请先登录账号后使用密钥对话');
       if (!state.user) openAuthModal('login');
@@ -2042,7 +2128,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
       }
     });
 
-    $('btnMenu').addEventListener('click', () => { $('sidebar').classList.toggle('open'); $('sideMask').classList.toggle('show', $('sidebar').classList.contains('open')); });
+    $('btnMenu').addEventListener('click', () => { const open = $('sidebar').classList.toggle('open'); $('sideMask').classList.toggle('show', open); $('btnMenu').setAttribute('aria-expanded', String(open)); });
     $('sideMask').addEventListener('click', closeSidebar);
     $('userMini').addEventListener('click', () => state.user ? navigate('settings') : openAuthModal('login'));
     $('btnTopDocs').addEventListener('click', () => navigate('docs'));
@@ -2114,7 +2200,17 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
       const v = location.hash.replace('#', '');
       if (VIEWS[v]) navigate(v, { fromHash: true });
     });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeAuthModal(); closeMini(false); closeSidebar(); } });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closeAuthModal(); closeMini(false); closeSidebar(); return; }
+      if (e.key !== 'Tab') return;
+      const mask = !$('miniModal').classList.contains('hidden') ? $('miniModal') : (!$('authModal').classList.contains('hidden') ? $('authModal') : null);
+      if (!mask) return;
+      const items = Array.from(mask.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')).filter((el) => !el.closest('.hidden'));
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !mask.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || !mask.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+    });
   }
 
   async function init() {

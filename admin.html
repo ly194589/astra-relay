@@ -178,6 +178,45 @@ body:not(.is-auth) .main-area { margin-left:0; }
   main { padding:16px 12px 40px; }
   .pill-ok { display:none; }
 }
+/* 视觉与可用性收尾 */
+:root { color-scheme:dark; --line:rgba(148,163,184,.16); --accent:#8778ff; }
+::selection { color:#fff; background:rgba(124,108,255,.42); }
+* { scrollbar-color:rgba(124,108,255,.38) rgba(2,6,23,.28); scrollbar-width:thin; }
+button, a, input, select, textarea { -webkit-tap-highlight-color:transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline:2px solid #a99eff; outline-offset:3px; }
+.card, .model-card { border-color:rgba(148,163,184,.16); box-shadow:0 18px 50px -34px rgba(0,0,0,.86), inset 0 1px rgba(255,255,255,.018); }
+.card h2 { letter-spacing:.1px; }
+button { min-height:34px; }
+input:hover, select:hover { border-color:rgba(148,163,184,.4); }
+input[type=checkbox] { min-height:0; }
+.tbl-wrap { scrollbar-gutter:stable; }
+.tbl-wrap table { min-width:760px; }
+.side-brand span { display:block; }
+.login { border-color:rgba(124,108,255,.24); background:linear-gradient(145deg,rgba(21,29,52,.94),rgba(12,18,34,.9)); box-shadow:0 26px 80px -45px rgba(79,141,255,.4); }
+.mstat { transition:border-color .18s, transform .18s; }
+.mstat:hover { border-color:rgba(124,108,255,.34); transform:translateY(-1px); }
+@media (max-width:520px) {
+  header.topbar { min-height:62px; height:auto; padding-top:10px; padding-bottom:10px; }
+  header.topbar > .row { gap:6px; }
+  header.topbar .topbar-sub { display:none; }
+  main { padding-left:12px; padding-right:12px; }
+  .admin-grid-4 { gap:10px; }
+  .mstat { padding:13px 14px; }
+  .mstat .v { font-size:21px; }
+  .card { padding-left:14px; padding-right:14px; }
+  .card h2 { line-height:1.4; }
+  .row { flex-wrap:wrap; }
+  .login .row { flex-wrap:nowrap; }
+  .abuse-grid input[type=number] { width:100%; }
+}
+@media (max-width:380px) {
+  .admin-grid-4 { grid-template-columns:1fr; }
+  header.topbar > .row:last-child { gap:4px; }
+  header.topbar button { padding-left:8px; padding-right:8px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+}
 
 </style>
 </head>
@@ -206,7 +245,7 @@ body:not(.is-auth) .main-area { margin-left:0; }
 <div class="main-area">
 <header class="topbar">
   <div class="row">
-    <button class="hamb" id="btnAdminMenu" type="button" aria-label="菜单">☰</button>
+    <button class="hamb" id="btnAdminMenu" type="button" aria-label="菜单" aria-controls="adminSidebar" aria-expanded="false">☰</button>
     <div>
       <div class="topbar-title" id="adminPageTitle">运营总览</div>
       <div class="topbar-sub" id="adminPageSub">平台核心运营指标与费用概览</div>
@@ -428,7 +467,8 @@ body:not(.is-auth) .main-area { margin-left:0; }
 </div><!-- /main-area -->
 <script>
 const $ = (s, el) => (el || document).querySelector(s);
-let key = sessionStorage.getItem('astra_admin_key') || '';
+let adminAuthenticated = false;
+try { sessionStorage.removeItem('astra_admin_key'); } catch (e) {}
 let state = null;
 let pollTimer = null;
 let currentTab = 'overview';
@@ -451,7 +491,6 @@ function esc(s) {
 async function api(path, body) {
   const opt = { method: body === undefined ? 'GET' : 'POST', headers: {} };
   if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
-  if (key) opt.headers['x-admin-key'] = key;
   const r = await fetch('/admin/api/' + path, opt);
   let j = null;
   try { j = await r.json(); } catch (e) {}
@@ -968,15 +1007,14 @@ function applyCallsPayload(data, forceForm) {
   populateCallUserSelect();
 }
 async function loadCalls(forceForm) {
-  if (!key || callsLoading) return;
+  if (!adminAuthenticated || callsLoading) return;
   callsLoading = true;
   try {
     const data = await api('calls?limit=300');
     applyCallsPayload(data, forceForm);
   } catch (e) {
     if (e.unauthorized) {
-      key = '';
-      sessionStorage.removeItem('astra_admin_key');
+      adminAuthenticated = false;
       showLogin('登录已失效，请重新输入密码');
     } else if (!forceForm) {
       const el = $('#callsTable');
@@ -1038,7 +1076,7 @@ function renderAccounts() {
 }
 
 async function loadAccounts(force) {
-  if (!key || accountsLoading) return;
+  if (!adminAuthenticated || accountsLoading) return;
   accountsLoading = true;
   try {
     const data = await api('accounts');
@@ -1047,8 +1085,7 @@ async function loadAccounts(force) {
     populateCallUserSelect();
   } catch (e) {
     if (e.unauthorized) {
-      key = '';
-      sessionStorage.removeItem('astra_admin_key');
+      adminAuthenticated = false;
       showLogin('登录已失效，请重新输入密码');
     } else {
       const el = $('#accountsTable');
@@ -1061,8 +1098,7 @@ async function loadAccounts(force) {
 
 function handleCallError(e) {
   if (e.unauthorized) {
-    key = '';
-    sessionStorage.removeItem('astra_admin_key');
+    adminAuthenticated = false;
     showLogin('登录已失效，请重新输入密码');
   } else {
     alert(e.message);
@@ -1356,7 +1392,11 @@ $('#btnRestoreAnomalies').addEventListener('click', async () => {
 function switchTab(tab) {
   const allowed = ['overview', 'models', 'stats', 'calls', 'accounts', 'pricing', 'billing', 'docs'];
   currentTab = allowed.indexOf(tab) >= 0 ? tab : 'overview';
-  document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === currentTab));
+  document.querySelectorAll('#tabs .tab').forEach((b) => {
+    const active = b.dataset.tab === currentTab;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
   const panelMap = { overview: 'panelOverview', models: 'panelModels', stats: 'panelStats', calls: 'panelCalls', accounts: 'panelAccounts', pricing: 'panelPricing', billing: 'panelBilling', docs: 'panelDocs' };
   for (const [k, id] of Object.entries(panelMap)) {
     const el = document.getElementById(id);
@@ -1427,19 +1467,19 @@ async function boot() {
     switchTab(currentTab);
     if (!pollTimer) pollTimer = setInterval(poll, 5000);
   } catch (e) {
-    if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin(''); }
+    if (e.unauthorized) { adminAuthenticated = false; showLogin(''); }
     else showLogin(e.message);
   }
 }
 
 async function poll() {
-  if (!key) return;
+  if (!adminAuthenticated) return;
   try {
     state = await api('state');
     updateBadges();
     if (currentTab === 'calls') loadCalls(false);
   }
-  catch (e) { if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin('登录已失效，请重新输入密码'); } }
+  catch (e) { if (e.unauthorized) { adminAuthenticated = false; showLogin('登录已失效，请重新输入密码'); } }
 }
 
 $('#callStatusFilter').addEventListener('change', renderCallsTable);
@@ -1602,15 +1642,14 @@ $('#btnLogin').addEventListener('click', async () => {
   try {
     const r = await fetch('/admin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: pw }) });
     if (!r.ok) { $('#loginErr').textContent = '密码不正确'; return; }
-    key = pw;
-    sessionStorage.setItem('astra_admin_key', key);
+    adminAuthenticated = true;
     $('#loginErr').textContent = '';
     await boot();
   } catch (e) { $('#loginErr').textContent = e.message; }
 });
 $('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogin').click(); });
-$('#btnLogout').addEventListener('click', () => { key = ''; sessionStorage.removeItem('astra_admin_key'); state = null; switchTab('overview'); showLogin(''); });
-$('#btnRefresh').addEventListener('click', () => { if (key) { boot(); if (currentTab === 'calls') loadCalls(true); if (currentTab === 'accounts') loadAccounts(true); if (currentTab === 'billing') loadAdminBilling(); } });
+$('#btnLogout').addEventListener('click', async () => { try { await api('logout', {}); } catch (e) {} adminAuthenticated = false; state = null; switchTab('overview'); showLogin(''); });
+$('#btnRefresh').addEventListener('click', () => { if (adminAuthenticated) { boot(); if (currentTab === 'calls') loadCalls(true); if (currentTab === 'accounts') loadAccounts(true); if (currentTab === 'billing') loadAdminBilling(); } });
 $('#btnAddModel').addEventListener('click', addModel);
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
 
@@ -1691,10 +1730,12 @@ function fmtRateNum(v) { const n = Number(v) || 0; return Number.isInteger(n) ? 
 function closeAdminSidebar() {
   const sb = $('#adminSidebar'); if (sb) sb.classList.remove('open');
   const mk = $('#adminSideMask'); if (mk) mk.classList.remove('show');
+  const trigger = $('#btnAdminMenu'); if (trigger) trigger.setAttribute('aria-expanded', 'false');
 }
 $('#btnAdminMenu').addEventListener('click', () => {
-  const sb = $('#adminSidebar'); sb.classList.toggle('open');
-  $('#adminSideMask').classList.toggle('show', sb.classList.contains('open'));
+  const sb = $('#adminSidebar'); const open = sb.classList.toggle('open');
+  $('#adminSideMask').classList.toggle('show', open);
+  $('#btnAdminMenu').setAttribute('aria-expanded', String(open));
 });
 $('#adminSideMask').addEventListener('click', closeAdminSidebar);
 
@@ -1878,7 +1919,7 @@ function toastMini(text) {
 }
 
 async function loadAdminBilling() {
-  if (!key || adminBillingLoading) return;
+  if (!adminAuthenticated || adminBillingLoading) return;
   adminBillingLoading = true;
   try {
     const days = Number(($('#admBillDays') || {}).value || 30);
@@ -1886,7 +1927,7 @@ async function loadAdminBilling() {
     adminBillingData = data;
     renderAdminBilling(data, days);
   } catch (e) {
-    if (e.unauthorized) { key = ''; sessionStorage.removeItem('astra_admin_key'); showLogin('登录已失效，请重新输入密码'); }
+    if (e.unauthorized) { adminAuthenticated = false; showLogin('登录已失效，请重新输入密码'); }
     else { const el = $('#billAdmRecords'); if (el) el.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; }
   } finally { adminBillingLoading = false; }
 }
@@ -1920,7 +1961,7 @@ function renderAdminBilling(data, days) {
 $('#btnReloadAdmBilling').addEventListener('click', () => loadAdminBilling());
 $('#admBillDays').addEventListener('change', () => loadAdminBilling());
 
-if (key) boot(); else showLogin('');
+boot();
 </script>
 </body>
 </html>
