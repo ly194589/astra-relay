@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import tls from 'node:tls';
+import https from 'node:https';
+import { fileURLToPath } from 'node:url';
+import { signMpayRequest } from '../mpay.js';
+
+const certUrl = new URL('./smtp-fixtures/localhost-cert.pem', import.meta.url);
+const tlsCredentials = {
+  key: fs.readFileSync(new URL('./smtp-fixtures/localhost-key.pem', import.meta.url)),
+  cert: fs.readFileSync(certUrl),
+};
+
+async function listen(t, server) {
+  const sockets = new Set();
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return server.address().port;
+}
+
+async function reservePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function startSmtp(t) {
+  const messages = [];
+  const server = tls.createServer(tlsCredentials, (socket) => {
+    let pending = '';
+    let data = null;
+    socket.on('error', () => {});
+    socket.write('220 localhost test SMTP\r\n');
+    socket.on('data', (chunk) => {
+      pending += chunk.toString('utf8');
+      for (let end; (end = pending.indexOf('\r\n')) >= 0;) {
+        const line = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        if (data) {
+          if (line === '.') {
+            messages.push(data.join('\r\n'));
+            data = null;
+            socket.write('250 queued\r\n');
+          } else data.push(line);
+          continue;
+        }
+        if (line.startsWith('EHLO ')) socket.write('250-localhost\r\n250 OK\r\n');
+        else if (line.startsWith('MAIL FROM:') || line.startsWith('RCPT TO:')) socket.write('250 OK\r\n');
+        else if (line === 'DATA') { data = []; socket.write('354 send data\r\n'); }
+        else if (line === 'QUIT') socket.end('221 goodbye\r\n');
+        else socket.write('500 unexpected command\r\n');
+      }
+    });
+  });
+  const port = await listen(t, server);
+  return { port, messages };
+}
+
+async function startMpay(t) {
+  const orders = [];
+  const server = https.createServer(tlsCredentials, (req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      if (req.method !== 'POST' || req.url !== '/api/merchant/orders') {
+        res.writeHead(404).end();
+        return;
+      }
+      const request = JSON.parse(raw);
+      orders.push(request);
+      const orderNo = `MPTEST${orders.length}`;
+      res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, data: {
+        orderNo, outTradeNo: request.outTradeNo, amount: request.amount, channel: request.channel,
+        state: 'pending', payPath: `/pay/${orderNo}`, expiresAt: Math.floor(Date.now() / 1000) + 600,
+      } }));
+    });
+  });
+  const port = await listen(t, server);
+  return { port, orders };
+}
+
+async function waitForServer(child, url) {
+  const deadline = Date.now() + 12_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`application exited early with ${child.exitCode}`);
+    try {
+      await fetch(`${url}/admin/api/state`, { signal: AbortSignal.timeout(500) });
+      return;
+    } catch (error) { lastError = error; await new Promise((resolve) => setTimeout(resolve, 100)); }
+  }
+  throw new Error(`application did not start: ${lastError?.message || 'timeout'}`);
+}
+
+async function postJson(url, body, headers = {}) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = null; }
+  return { response, text, json };
+}
+
+test('email verification registers one account and signed mPay callbacks credit it once', async (t) => {
+  const smtp = await startSmtp(t);
+  const mpay = await startMpay(t);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-server-growth-'));
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const appPort = await reservePort();
+  const app = `http://127.0.0.1:${appPort}`;
+  const adminPassword = 'integration-admin-password';
+  const merchantSecret = 'integration-mpay-secret';
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: root,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PORT: String(appPort),
+      DATA_DIR: dataDir,
+      ADMIN_PASSWORD: adminPassword,
+      TRUST_PROXY: 'false',
+      SMTP_HOST: 'localhost',
+      SMTP_PORT: String(smtp.port),
+      SMTP_SECURE: 'true',
+      SMTP_FROM: 'no-reply@example.test',
+      MPAY_BASE_URL: `https://localhost:${mpay.port}`,
+      MPAY_MERCHANT_KEY: 'integration-merchant-key',
+      MPAY_MERCHANT_SECRET: merchantSecret,
+      PUBLIC_BASE_URL: 'https://relay.example.test',
+      NODE_EXTRA_CA_CERTS: fileURLToPath(certUrl),
+    },
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);
+    }
+    const resolvedTemp = path.resolve(dataDir);
+    assert.ok(resolvedTemp.startsWith(path.resolve(os.tmpdir()) + path.sep), 'temporary data directory must stay under the OS temp directory');
+    fs.rmSync(resolvedTemp, { recursive: true, force: true });
+  });
+  await waitForServer(child, app);
+
+  const email = 'growth-integration@example.test';
+  const sent = await postJson(`${app}/account/api/verification/email/send`, { email });
+  assert.equal(sent.response.status, 200, sent.text);
+  assert.equal(smtp.messages.length, 1);
+  const encodedBody = smtp.messages[0].split(/\r?\n/).slice(smtp.messages[0].split(/\r?\n/).indexOf('') + 1).filter(Boolean).join('');
+  const mailText = Buffer.from(encodedBody, 'base64').toString('utf8');
+  const code = /你的验证码是 (\d{6})/.exec(mailText)?.[1];
+  assert.ok(code, 'SMTP should receive a six-digit verification code');
+
+  const confirmed = await postJson(`${app}/account/api/verification/email/confirm`, { email, code });
+  assert.equal(confirmed.response.status, 200, confirmed.text);
+  const verificationCookie = confirmed.response.headers.get('set-cookie');
+  assert.match(verificationCookie || '', /^astra_email_verify=/);
+  assert.match(verificationCookie || '', /HttpOnly/);
+  assert.match(verificationCookie || '', /SameSite=Strict/);
+  assert.match(verificationCookie || '', /Path=\/account\/api/);
+  const rawCookie = verificationCookie.split(';')[0];
+
+  const registration = { username: 'growth-user', password: 'valid-test-password', email, deviceId: 'integration-device-0001' };
+  const withoutCredential = await postJson(`${app}/account/api/register`, registration);
+  assert.equal(withoutCredential.response.status, 403, withoutCredential.text);
+  const registered = await postJson(`${app}/account/api/register`, registration, { cookie: rawCookie });
+  assert.equal(registered.response.status, 200, registered.text);
+  assert.match(registered.response.headers.get('set-cookie') || '', /Max-Age=0/);
+  const replayRegistration = await postJson(`${app}/account/api/register`, { ...registration, username: 'growth-user-2' }, { cookie: rawCookie });
+  assert.equal(replayRegistration.response.status, 403, replayRegistration.text);
+
+  const adminHeaders = { 'x-admin-key': adminPassword };
+  const listed = await fetch(`${app}/admin/api/accounts`, { headers: adminHeaders });
+  assert.equal(listed.status, 200);
+  const listPayload = await listed.json();
+  const user = listPayload.users.find((entry) => entry.username === 'growth-user');
+  assert.ok(user);
+  assert.equal(user.emailVerified, true);
+  assert.equal(user.wallet.available, 1);
+  assert.equal(user.wallet.pending, 2);
+
+  const approved = await postJson(`${app}/admin/api/account/status`, { userId: user.id, status: 'active' }, adminHeaders);
+  assert.equal(approved.response.status, 200, approved.text);
+  const login = await postJson(`${app}/account/api/login`, { username: 'growth-user', password: 'valid-test-password' });
+  assert.equal(login.response.status, 200, login.text);
+  const accountCookie = login.response.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(accountCookie?.startsWith('astra_session='));
+  const accountHeaders = { cookie: accountCookie };
+
+  const recharge = await postJson(`${app}/account/api/recharge`, { amount: '10.00', channel: 1 }, accountHeaders);
+  assert.equal(recharge.response.status, 200, recharge.text);
+  assert.equal(mpay.orders.length, 1);
+  assert.equal(recharge.json.amount, '10.00');
+  assert.match(recharge.json.paymentUrl, new RegExp(`^https://localhost:${mpay.port}/pay/MPTEST1$`));
+  const reused = await postJson(`${app}/account/api/recharge`, { amount: '10.00', channel: 1 }, accountHeaders);
+  assert.equal(reused.response.status, 200, reused.text);
+  assert.equal(reused.json.reused, true);
+  assert.equal(mpay.orders.length, 1, 'same user should reuse the open provider order');
+
+  const callbackBody = JSON.stringify({
+    event: 'order.paid', orderNo: recharge.json.orderNo, outTradeNo: recharge.json.outTradeNo,
+    channel: 1, amount: '10.00', reallyAmount: '10.00', paidAt: Math.floor(Date.now() / 1000), attach: user.id,
+  });
+  const callbackUrl = `${app}/mpay/notify`;
+  const callbackHeaders = (nonce, body = callbackBody) => ({
+    ...signMpayRequest({ method: 'POST', url: callbackUrl, body, secret: merchantSecret, nonce }),
+    'x-mpay-event': 'order.paid', 'x-mpay-order-no': recharge.json.orderNo,
+    'content-type': 'application/json',
+  });
+  const paid = await fetch(callbackUrl, { method: 'POST', headers: callbackHeaders('integrationnonce0001'), body: callbackBody });
+  const paidText = await paid.text();
+  assert.equal(paid.status, 200, paidText);
+  assert.equal(paidText, 'success');
+  const duplicate = await fetch(callbackUrl, { method: 'POST', headers: callbackHeaders('integrationnonce0002'), body: callbackBody });
+  const duplicateText = await duplicate.text();
+  assert.equal(duplicate.status, 200, duplicateText);
+  assert.equal(duplicateText, 'success');
+
+  const underpaidBody = JSON.stringify({
+    event: 'order.paid', orderNo: recharge.json.orderNo, outTradeNo: recharge.json.outTradeNo,
+    channel: 1, amount: '10.00', reallyAmount: '9.99', paidAt: Math.floor(Date.now() / 1000), attach: user.id,
+  });
+  const underpaid = await fetch(callbackUrl, { method: 'POST', headers: callbackHeaders('integrationnonce0003', underpaidBody), body: underpaidBody });
+  assert.equal(underpaid.status, 409, await underpaid.text());
+
+  const growth = await fetch(`${app}/admin/api/growth`, { headers: adminHeaders });
+  assert.equal(growth.status, 200);
+  const growthPayload = await growth.json();
+  const wallet = growthPayload.accounts.find((entry) => entry.userId === user.id).wallet;
+  assert.equal(wallet.available, 11);
+  assert.equal(wallet.pending, 3.5);
+  const order = growthPayload.orders.find((entry) => entry.outTradeNo === recharge.json.outTradeNo);
+  assert.equal(order.state, 'paid');
+});

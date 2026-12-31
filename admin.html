@@ -100,6 +100,12 @@ input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--ac
 .block-list { display:flex; flex-direction:column; gap:6px; }
 .block-item { display:flex; align-items:center; justify-content:space-between; gap:8px; background:#0d1326; border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12.5px; }
 .block-item .meta { color:var(--muted); font-size:12px; }
+.growth-admin-status { min-height:1.4em; margin:8px 0 0; color:var(--muted); font-size:12.5px; }
+.growth-admin-status.error { color:#fca5a5; }
+.growth-admin-status.success { color:#86efac; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.growth-order-wrap { overflow-x:auto; scrollbar-gutter:stable; }
+.growth-order-wrap table { min-width:720px; }
 .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; word-break:break-all; }
 .acct-key { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 0; }
 .acct-key .muted { margin:0; display:inline; }
@@ -411,6 +417,21 @@ input[type=checkbox] { min-height:0; }
         <p class="muted">前台注册不会直接获得密钥：申请提交后状态为「待审核」，管理员点击「通过」后才能登录并创建最多 10 个个人 API 密钥；也可以在上方直接新建已启用的账号。密钥只在创建时显示一次，服务端仅保存 SHA-256 指纹和掩码；停用账号或撤销密钥后，对应密钥调用 /v1 会立即失效。原有的环境变量 API_KEYS 继续有效。</p>
         <div class="tbl-wrap" id="accountsTable" style="margin-top:12px"><p class="muted">加载中…</p></div>
       </div>
+      <div class="card" style="margin-top:14px">
+        <h2>注册风控黑名单</h2>
+        <p class="muted">添加邮箱、邮箱域名、用户名或 IP 后，注册和奖励资格校验会在服务端拦截。IP 以 SHA-256 指纹保存，不显示原始地址。</p>
+        <form id="growthBlacklistForm"><div class="filter-row">
+          <label class="sr-only" for="growthBlacklistKind">黑名单类型</label><select id="growthBlacklistKind"><option value="email">邮箱地址</option><option value="domain">邮箱域名</option><option value="username">用户名</option><option value="ip">IP 地址</option></select>
+          <label class="sr-only" for="growthBlacklistValue">要加入黑名单的值</label><input id="growthBlacklistValue" placeholder="请输入邮箱地址" autocomplete="off" maxlength="256" required />
+          <button class="danger" id="btnGrowthBlacklistAdd" type="submit">添加到黑名单</button>
+          <button id="btnReloadGrowthAdmin" type="button">刷新增长数据</button>
+        </div></form>
+        <p id="growthAdminStatus" class="growth-admin-status" role="status"></p>
+        <div id="growthBlacklistList" class="block-list"><p class="muted">加载中…</p></div>
+        <h2 style="margin-top:20px">最近充值订单</h2>
+        <p class="muted">最多显示最近 200 笔。该列表为排查和核对用途。</p>
+        <div id="growthOrdersTable" class="growth-order-wrap" tabindex="0" role="region" aria-label="最近充值订单"><p class="muted">加载中…</p></div>
+      </div>
     </div>
     <div id="panelPricing" class="hidden">
       <div class="card">
@@ -479,6 +500,8 @@ let abuseFormDirty = false;
 let callsLoading = false;
 let accountsData = null;
 let accountsLoading = false;
+let growthAdminData = null;
+let growthAdminLoading = false;
 let pricingDirty = false;
 let pricingFilter = '';
 let adminBillingData = null;
@@ -1047,7 +1070,7 @@ function renderAccounts() {
     el.innerHTML = '<p class="muted">暂无账号。用户可在外面前台提交注册申请，或在上方直接新建账号。</p>';
     return;
   }
-  let h = '<table><thead><tr><th>账号</th><th>状态</th><th>创建 / 最近登录</th><th>个人用量与费用</th><th>API 密钥（仅掩码）</th><th>操作</th></tr></thead><tbody>';
+  let h = '<table><thead><tr><th>账号</th><th>状态</th><th>创建 / 最近登录</th><th>个人用量与钱包</th><th>API 密钥（仅掩码）</th><th>操作</th></tr></thead><tbody>';
   for (const u of users) {
     const active = u.status === 'active';
     const pending = u.status === 'pending';
@@ -1061,10 +1084,10 @@ function renderAccounts() {
       ? '<button class="primary" data-account-act="toggleStatus" data-user="' + esc(u.id) + '" data-status="active">通过</button>'
       : '<button data-account-act="toggleStatus" data-user="' + esc(u.id) + '" data-status="' + (active ? 'disabled' : 'active') + '">' + (active ? '停用' : '启用') + '</button>';
     h += '<tr>'
-      + '<td><b>' + esc(u.username) + '</b><div class="muted" style="margin:0">' + esc(u.id) + '</div></td>'
+      + '<td><b>' + esc(u.username) + '</b><div class="muted" style="margin:0">' + esc(u.email || '未登记邮箱') + (u.emailVerified ? ' · <span style="color:#6ee7b7">邮箱已验证</span>' : ' · <span style="color:#fcd34d">未验证邮箱</span>') + '</div><div class="muted" style="margin:0">' + esc(u.id) + '</div></td>'
       + '<td>' + statusBadge + '</td>'
       + '<td>' + esc(fmtTime(u.createdAt)) + '<div class="muted" style="margin:0">登录：' + (u.lastLoginAt ? esc(fmtAgo(u.lastLoginAt)) : '—') + '</div></td>'
-      + (function(){ const us = u.usage || {}; const cs = curSymbolOf(us.currency); return '<td><b style="color:#a5b4fc">' + cs + Number(us.cost || 0).toFixed(4) + '</b><div class="muted" style="margin:0">调用 ' + (us.requests || 0) + ' 次 · Token ' + fmtTok(us.totalTokens || 0) + '</div></td>'; })()
+      + (function(){ const us = u.usage || {}; const wallet = u.wallet || {}; const cs = curSymbolOf(us.currency); return '<td><b style="color:#a5b4fc">抵扣后 ' + cs + Number(us.netCost ?? us.cost ?? 0).toFixed(4) + '</b><div class="muted" style="margin:0">模型费 ' + cs + Number(us.cost || 0).toFixed(4) + ' · 抵扣 ' + cs + Number(us.walletOffset || 0).toFixed(4) + '</div><div class="muted" style="margin:0">调用 ' + (us.requests || 0) + ' 次 · Token ' + fmtTok(us.totalTokens || 0) + '</div><div class="muted" style="margin:0">钱包可用 ¥' + Number(wallet.available || 0).toFixed(2) + ' · 待入账 ¥' + Number(wallet.pending || 0).toFixed(2) + '</div></td>'; })()
       + '<td>' + keyHtml + '</td>'
       + '<td><div class="ops">' + mainBtn
       + (active ? '<button data-account-act="resetUsage" data-user="' + esc(u.id) + '" data-name="' + esc(u.username) + '" title="清零该账号的用量聚合与个人账单流水">重置用量</button>' : '')
@@ -1083,6 +1106,7 @@ async function loadAccounts(force) {
     accountsData = data;
     renderAccounts();
     populateCallUserSelect();
+    await loadGrowthAdmin();
   } catch (e) {
     if (e.unauthorized) {
       adminAuthenticated = false;
@@ -1093,6 +1117,58 @@ async function loadAccounts(force) {
     }
   } finally {
     accountsLoading = false;
+  }
+}
+
+function renderGrowthAdmin() {
+  const el = $('#growthBlacklistList');
+  if (!el) return;
+  const blacklist = (growthAdminData && growthAdminData.blacklist) || {};
+  const groups = [['email', '邮箱'], ['domain', '域名'], ['username', '用户名'], ['ip', 'IP 指纹']];
+  const rows = groups.flatMap(([kind, label]) => (blacklist[kind === 'email' ? 'emails' : kind === 'domain' ? 'domains' : kind === 'username' ? 'usernames' : 'ips'] || []).map((value) => ({ kind, label, value })));
+  el.innerHTML = rows.length ? rows.map((row) => '<div class="block-item"><div><b>' + esc(row.label) + '</b><div class="meta mono-sm">' + esc(row.kind === 'ip' ? row.value.slice(0, 18) + '…（指纹）' : row.value) + '</div></div><button data-growth-blacklist-remove="' + esc(row.kind) + '" data-growth-blacklist-value="' + esc(row.value) + '" aria-label="移除' + esc(row.label) + '黑名单项">移除</button></div>').join('') : '<p class="muted">当前没有自定义注册黑名单。内置的一次性邮箱域名拦截仍然生效。</p>';
+  const ordersEl = $('#growthOrdersTable');
+  const orderRows = growthAdminData?.orders || [];
+  const names = new Map((growthAdminData?.accounts || []).map((x) => [x.userId, x.username]));
+  const stateLabels = { pending: ['待支付', 'st-warn'], paid: ['已支付', 'st-ok'], expired: ['已过期', 'st-off'], cancelled: ['已取消', 'st-off'] };
+  if (ordersEl) ordersEl.innerHTML = orderRows.length
+    ? '<table><thead><tr><th scope="col">创建时间</th><th scope="col">账号</th><th scope="col">订单号</th><th scope="col">金额</th><th scope="col">支付方式</th><th scope="col">状态</th><th scope="col">支付时间</th></tr></thead><tbody>' + orderRows.map((order) => {
+      const [label, cls] = stateLabels[order.state] || ['未知', 'st-off'];
+      const channel = Number(order.channel) === 1 ? '微信支付' : Number(order.channel) === 2 ? '支付宝' : '—';
+      return '<tr><td style="white-space:nowrap">' + esc(fmtTime(order.createdAt)) + '</td><td>' + esc(names.get(order.userId) || order.userId || '—') + '</td><td><code>' + esc(order.orderNo || order.outTradeNo || '—') + '</code></td><td>¥' + Number(order.amount || 0).toFixed(2) + '</td><td>' + channel + '</td><td><span class="badge ' + cls + '">' + label + '</span></td><td style="white-space:nowrap">' + esc(fmtTime(order.paidAt)) + '</td></tr>';
+    }).join('') + '</tbody></table>'
+    : '<p class="muted">暂时没有充值订单。订单创建后会显示在这里。</p>';
+}
+
+function setGrowthAdminControlsDisabled(disabled) {
+  const form = $('#growthBlacklistForm');
+  if (form) Array.from(form.elements).forEach((control) => { control.disabled = disabled; });
+  $('#growthBlacklistList').querySelectorAll('button').forEach((button) => { button.disabled = disabled; });
+}
+
+async function loadGrowthAdmin() {
+  if (!adminAuthenticated || growthAdminLoading) return;
+  growthAdminLoading = true;
+  const refresh = $('#btnReloadGrowthAdmin');
+  if (refresh) refresh.disabled = true;
+  setGrowthAdminControlsDisabled(true);
+  const status = $('#growthAdminStatus');
+  if (status) { status.className = 'growth-admin-status'; status.textContent = '正在刷新增长数据…'; }
+  try {
+    growthAdminData = await api('growth');
+    renderGrowthAdmin();
+    if (status) status.textContent = '';
+  } catch (error) {
+    if (error.unauthorized) { adminAuthenticated = false; showLogin('登录已失效，请重新输入密码'); }
+    if (status) { status.className = 'growth-admin-status error'; status.textContent = '增长数据加载失败。' + (error.message || '请求失败'); }
+    const el = $('#growthBlacklistList');
+    if (el && !growthAdminData) el.innerHTML = '<p class="muted">当前无法读取黑名单。</p>';
+    const orders = $('#growthOrdersTable');
+    if (orders && !growthAdminData) orders.innerHTML = '<p class="muted">当前无法读取充值订单。</p>';
+  } finally {
+    growthAdminLoading = false;
+    if (refresh) refresh.disabled = false;
+    if (adminAuthenticated) setGrowthAdminControlsDisabled(false);
   }
 }
 
@@ -1540,6 +1616,44 @@ $('#accountsTable').addEventListener('click', async (ev) => {
     }
     renderAccounts();
   } catch (e) { handleCallError(e); }
+});
+
+$('#btnReloadGrowthAdmin').addEventListener('click', () => loadGrowthAdmin());
+$('#growthBlacklistKind').addEventListener('change', () => {
+  const kind = $('#growthBlacklistKind').value;
+  $('#growthBlacklistValue').placeholder = kind === 'email' ? 'name@example.com' : kind === 'domain' ? 'example.com' : kind === 'username' ? '用户名' : 'IPv4 或 IPv6 地址';
+  $('#growthBlacklistValue').focus();
+});
+$('#growthBlacklistForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (growthAdminLoading) return;
+  const kind = $('#growthBlacklistKind').value;
+  const value = $('#growthBlacklistValue').value.trim();
+  if (!value) { $('#growthAdminStatus').className = 'growth-admin-status error'; $('#growthAdminStatus').textContent = '请输入要拦截的值。'; $('#growthBlacklistValue').focus(); return; }
+  setGrowthAdminControlsDisabled(true);
+  $('#growthAdminStatus').className = 'growth-admin-status'; $('#growthAdminStatus').textContent = '正在更新黑名单…';
+  try {
+    const data = await api('growth/blacklist/add', { kind, value });
+    growthAdminData = { ...(growthAdminData || {}), blacklist: data.blacklist };
+    $('#growthBlacklistValue').value = '';
+    renderGrowthAdmin();
+    $('#growthAdminStatus').className = 'growth-admin-status success'; $('#growthAdminStatus').textContent = '黑名单已更新。';
+  } catch (error) { if (error.unauthorized) { adminAuthenticated = false; showLogin('登录已失效，请重新输入密码'); } $('#growthAdminStatus').className = 'growth-admin-status error'; $('#growthAdminStatus').textContent = '添加失败。' + (error.message || '请稍后重试'); }
+  finally { if (adminAuthenticated) setGrowthAdminControlsDisabled(false); }
+});
+$('#growthBlacklistList').addEventListener('click', async (ev) => {
+  if (growthAdminLoading) return;
+  const btn = ev.target.closest('[data-growth-blacklist-remove]');
+  if (!btn) return;
+  setGrowthAdminControlsDisabled(true);
+  $('#growthAdminStatus').className = 'growth-admin-status'; $('#growthAdminStatus').textContent = '正在更新黑名单…';
+  try {
+    const data = await api('growth/blacklist/remove', { kind: btn.dataset.growthBlacklistRemove, value: btn.dataset.growthBlacklistValue });
+    growthAdminData = { ...(growthAdminData || {}), blacklist: data.blacklist };
+    renderGrowthAdmin();
+    $('#growthAdminStatus').className = 'growth-admin-status success'; $('#growthAdminStatus').textContent = '黑名单已更新。';
+  } catch (error) { if (error.unauthorized) { adminAuthenticated = false; showLogin('登录已失效，请重新输入密码'); } $('#growthAdminStatus').className = 'growth-admin-status error'; $('#growthAdminStatus').textContent = '移除失败。' + (error.message || '请稍后重试'); }
+  finally { if (adminAuthenticated) setGrowthAdminControlsDisabled(false); }
 });
 
 $('#btnClearCalls').addEventListener('click', async () => {

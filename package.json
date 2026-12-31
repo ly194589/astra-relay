@@ -6,6 +6,7 @@
   "description": "极简 OpenAI 兼容中转（单文件 Node 服务），用于 Altare Docker 应用部署",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   }
 }

@@ -27,7 +27,7 @@
 //   POST /admin/api/account/settings { allowRegistration }
 //
 // 用户账号接口（浏览器同源 cookie 会话）：
-//   POST /account/api/register      { username, password }（自动创建默认密钥并返回一次）
+//   POST /account/api/register      { username, password, email, inviteCode?, deviceId }（需邮箱验证，提交待审核申请）
 //   POST /account/api/login         { username, password }
 //   POST /account/api/logout
 //   GET  /account/api/me            当前账号、密钥掩码与用量
@@ -44,12 +44,18 @@
 //   UPSTREAM_BASE_URL / UPSTREAM_API_KEY / MODELS   仅首次启动（还没有 config.json 时）用来生成初始模型和默认源
 //   FAILOVER_COOLDOWN_SEC（默认 60） / FAILOVER_MAX_COOLDOWN_SEC（默认 600）
 //   UPSTREAM_TIMEOUT_MS（默认 300000） / STREAM_TIMEOUT_MS（默认 120000，等响应头的超时）
+//   PUBLIC_BASE_URL / MPAY_BASE_URL / MPAY_MERCHANT_KEY / MPAY_MERCHANT_SECRET（mPay 充值）
+//   SMTP_HOST / SMTP_PORT / SMTP_SECURE / SMTP_USER / SMTP_PASS / SMTP_FROM（邮箱验证码）
+//   TRUST_PROXY（默认 true；仅当反向代理会重写客户端 IP 头时启用）
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { GrowthStore } from './growth.js';
+import { createMpayClient, createMpayNotifyUrl, MpayNonceGuard, mpayConfigFromEnv, verifyMpayCallback } from './mpay.js';
+import { sendSmtpMail } from './smtp.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
@@ -151,6 +157,9 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const mpayEnv = mpayConfigFromEnv();
+const mpayCallbackNonceGuard = new MpayNonceGuard();
+const activeMpayOrderSlots = new Map();
 
 const newId = () => crypto.randomBytes(6).toString('hex');
 
@@ -186,29 +195,37 @@ function seedConfig() {
 }
 
 function loadConfig() {
+  let raw;
   try {
-    const j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    if (j && Array.isArray(j.models)) {
-      j.clientKeys = Array.isArray(j.clientKeys) ? j.clientKeys : [];
-      j.modelAliases = (j.modelAliases && typeof j.modelAliases === 'object' && !Array.isArray(j.modelAliases)) ? j.modelAliases : {};
-      j.pricing = normalizePricing(j.pricing);
-      for (const m of j.models) {
-        m.id = String(m.id || '');
-        m.enabled = m.enabled !== false;
-        m.sources = Array.isArray(m.sources) ? m.sources : [];
-        for (const s of m.sources) {
-          s.id = s.id || newId();
-          s.enabled = s.enabled !== false;
-          s.model = s.model || '';
-          s.name = s.name || hostLabel(s.baseUrl);
-        }
-      }
-      return j;
+    raw = fs.readFileSync(CONFIG_FILE, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(`[astra-relay] 无法读取配置文件 ${CONFIG_FILE}: ${error.message}`);
+    const c = seedConfig();
+    try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2), { flag: 'wx' }); }
+    catch (writeError) { if (writeError.code !== 'EEXIST') throw writeError; }
+    return c;
+  }
+  let j;
+  try { j = JSON.parse(raw); }
+  catch (error) { throw new Error(`[astra-relay] 配置文件 ${CONFIG_FILE} 不是有效 JSON，已停止启动以避免覆盖数据: ${error.message}`); }
+  if (!j || typeof j !== 'object' || !Array.isArray(j.models)) {
+    throw new Error(`[astra-relay] 配置文件 ${CONFIG_FILE} 结构无效，已停止启动以避免覆盖数据`);
+  }
+  j.clientKeys = Array.isArray(j.clientKeys) ? j.clientKeys : [];
+  j.modelAliases = (j.modelAliases && typeof j.modelAliases === 'object' && !Array.isArray(j.modelAliases)) ? j.modelAliases : {};
+  j.pricing = normalizePricing(j.pricing);
+  for (const m of j.models) {
+    m.id = String(m.id || '');
+    m.enabled = m.enabled !== false;
+    m.sources = Array.isArray(m.sources) ? m.sources : [];
+    for (const s of m.sources) {
+      s.id = s.id || newId();
+      s.enabled = s.enabled !== false;
+      s.model = s.model || '';
+      s.name = s.name || hostLabel(s.baseUrl);
     }
-  } catch {}
-  const c = seedConfig();
-  try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2)); } catch (e) { console.error('[astra-relay] 写配置失败:', e.message); }
-  return c;
+  }
+  return j;
 }
 
 let config = loadConfig();
@@ -319,7 +336,7 @@ function saveLedgerSoon() {
 })();
 
 function emptyUsageBucket() {
-  return { requests: 0, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+  return { requests: 0, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0, walletOffset: 0 };
 }
 function normalizeUserUsage(raw) {
   const u = emptyUsageBucket();
@@ -328,6 +345,7 @@ function normalizeUserUsage(raw) {
   if (raw && typeof raw === 'object') {
     for (const k of ['requests', 'ok', 'promptTokens', 'completionTokens', 'totalTokens']) u[k] = Math.max(0, Number(raw[k]) || 0);
     u.cost = Math.max(0, Number(raw.cost) || 0);
+    u.walletOffset = Math.max(0, Number(raw.walletOffset) || 0);
     if (raw.days && typeof raw.days === 'object') {
       for (const [dk, dv] of Object.entries(raw.days)) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !dv || typeof dv !== 'object') continue;
@@ -335,6 +353,7 @@ function normalizeUserUsage(raw) {
           requests: Math.max(0, Number(dv.requests) || 0), ok: Math.max(0, Number(dv.ok) || 0),
           promptTokens: Math.max(0, Number(dv.promptTokens) || 0), completionTokens: Math.max(0, Number(dv.completionTokens) || 0),
           totalTokens: Math.max(0, Number(dv.totalTokens) || 0), cost: Math.max(0, Number(dv.cost) || 0),
+          walletOffset: Math.max(0, Number(dv.walletOffset) || 0),
         };
       }
     }
@@ -345,6 +364,7 @@ function normalizeUserUsage(raw) {
           requests: Math.max(0, Number(mv.requests) || 0), ok: Math.max(0, Number(mv.ok) || 0),
           promptTokens: Math.max(0, Number(mv.promptTokens) || 0), completionTokens: Math.max(0, Number(mv.completionTokens) || 0),
           totalTokens: Math.max(0, Number(mv.totalTokens) || 0), cost: Math.max(0, Number(mv.cost) || 0),
+          walletOffset: Math.max(0, Number(mv.walletOffset) || 0),
         };
       }
     }
@@ -362,10 +382,12 @@ function recordUserBilling(user, entry) {
   const tout = (entry.tokens && entry.tokens.output) || 0;
   const ttot = (entry.tokens && (entry.tokens.total || tin + tout)) || 0;
   const cost = ok ? (Number(entry.cost) || 0) : 0;
+  const walletOffset = ok ? Math.min(cost, Math.max(0, Number(entry.walletOffset) || 0)) : 0;
   const bump = (b) => {
     b.requests++; b.ok += ok;
     b.promptTokens += tin; b.completionTokens += tout; b.totalTokens += ttot;
     b.cost = round8(b.cost + cost);
+    b.walletOffset = round8((Number(b.walletOffset) || 0) + walletOffset);
   };
   bump(u);
   const dk = dayKey(entry.ts);
@@ -397,7 +419,7 @@ function filterLedger(opts) {
   return out;
 }
 function summarizeLedgerRows(rows) {
-  const s = { count: rows.length, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+  const s = { count: rows.length, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0, walletOffset: 0, netCost: 0 };
   const dayMap = new Map();
   for (const r of rows) {
     if (r.status >= 200 && r.status < 300) s.ok++;
@@ -406,12 +428,14 @@ function summarizeLedgerRows(rows) {
     const ttot = (r.tokens && (r.tokens.total || tin + tout)) || 0;
     s.promptTokens += tin; s.completionTokens += tout; s.totalTokens += ttot;
     s.cost = round8(s.cost + (Number(r.cost) || 0));
+    s.walletOffset = round8(s.walletOffset + Math.min(Number(r.cost) || 0, Number(r.walletOffset) || 0));
     const dk = dayKey(r.ts);
     let d = dayMap.get(dk);
     if (!d) { d = { date: dk, requests: 0, ok: 0, totalTokens: 0, cost: 0 }; dayMap.set(dk, d); }
     d.requests++; d.ok += (r.status >= 200 && r.status < 300) ? 1 : 0;
     d.totalTokens += ttot; d.cost = round8(d.cost + (Number(r.cost) || 0));
   }
+  s.netCost = round8(Math.max(0, s.cost - s.walletOffset));
   s.days = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
   return s;
 }
@@ -454,14 +478,17 @@ function userUsageSummary(user) {
   const u = user.usage || normalizeUserUsage(null);
   const now = Date.now();
   const since = now - 24 * 3600 * 1000;
-  let last24hRequests = 0, last24hCost = 0, last24hTokens = 0;
+  let last24hRequests = 0, last24hCost = 0, last24hWalletOffset = 0, last24hTokens = 0;
   for (const r of ledger) {
     if (r.userId !== user.id || r.ts < since) continue;
     last24hRequests++;
     last24hCost += Number(r.cost) || 0;
+    last24hWalletOffset += Math.min(Number(r.cost) || 0, Number(r.walletOffset) || 0);
     last24hTokens += (r.tokens && (r.tokens.total || ((r.tokens.input || 0) + (r.tokens.output || 0)))) || 0;
   }
   const today = (u.days && u.days[dayKey(now)]) || emptyUsageBucket();
+  const walletOffset = Math.max(0, Number(u.walletOffset) || 0);
+  const todayWalletOffset = Math.max(0, Number(today.walletOffset) || 0);
   const days = [];
   for (let i = 13; i >= 0; i--) {
     const k = dayKey(now - i * 24 * 3600 * 1000);
@@ -477,9 +504,9 @@ function userUsageSummary(user) {
   return {
     requests: u.requests || 0, ok: u.ok || 0,
     promptTokens: u.promptTokens || 0, completionTokens: u.completionTokens || 0, totalTokens: u.totalTokens || 0,
-    cost: round8(u.cost || 0),
-    last24hRequests, last24hCost: round8(last24hCost), last24hTokens,
-    todayRequests: today.requests || 0, todayCost: round8(today.cost || 0),
+    cost: round8(u.cost || 0), walletOffset: round8(walletOffset), netCost: round8(Math.max(0, (Number(u.cost) || 0) - walletOffset)),
+    last24hRequests, last24hCost: round8(last24hCost), last24hWalletOffset: round8(last24hWalletOffset), last24hNetCost: round8(Math.max(0, last24hCost - last24hWalletOffset)), last24hTokens,
+    todayRequests: today.requests || 0, todayCost: round8(today.cost || 0), todayWalletOffset: round8(todayWalletOffset), todayNetCost: round8(Math.max(0, (Number(today.cost) || 0) - todayWalletOffset)),
     days, byModel,
     currency: cur, currencySymbol: currencySymbol(cur),
   };
@@ -492,6 +519,13 @@ const SESSION_COOKIE = 'astra_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ACCOUNT_KEYS = 10;
 const USERNAME_RE = /^[A-Za-z0-9_\-.·\u4e00-\u9fa5]{2,24}$/;
+const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
+const emailChallenges = new Map();
+const emailSendLimits = new Map();
+const emailRegistrationTokens = new Map();
+const EMAIL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_REGISTRATION_TTL_MS = 30 * 60 * 1000;
+const EMAIL_REGISTRATION_COOKIE = 'astra_email_verify';
 
 const newAccountId = (prefix) => prefix + '_' + crypto.randomBytes(8).toString('hex');
 const sha256Full = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
@@ -545,12 +579,20 @@ function saveAccountsSoon() {
 }
 
 function loadAccounts() {
-  let j = null;
-  try { j = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch {}
-  if (!j || typeof j !== 'object') {
-    j = { version: 1, allowRegistration: true, secret: crypto.randomBytes(32).toString('hex'), users: [] };
+  let raw;
+  try { raw = fs.readFileSync(USERS_FILE, 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(`[astra-relay] 无法读取账号文件 ${USERS_FILE}: ${error.message}`);
+    const fresh = { version: 1, allowRegistration: true, secret: crypto.randomBytes(32).toString('hex'), users: [] };
+    fs.writeFileSync(USERS_FILE, JSON.stringify(fresh, null, 2), { mode: 0o600, flag: 'wx' });
+    return fresh;
   }
-  if (!Array.isArray(j.users)) j.users = [];
+  let j;
+  try { j = JSON.parse(raw); }
+  catch (error) { throw new Error(`[astra-relay] 账号文件 ${USERS_FILE} 不是有效 JSON，已停止启动以避免覆盖数据: ${error.message}`); }
+  if (!j || typeof j !== 'object' || Array.isArray(j) || !Array.isArray(j.users)) {
+    throw new Error(`[astra-relay] 账号文件 ${USERS_FILE} 结构无效，已停止启动以避免覆盖数据`);
+  }
   if (!j.secret || typeof j.secret !== 'string' || j.secret.length < 32) j.secret = crypto.randomBytes(32).toString('hex');
   j.allowRegistration = j.allowRegistration !== false;
   j.version = 1;
@@ -576,19 +618,128 @@ function loadAccounts() {
       k.revokedAt = Number(k.revokedAt) || 0;
     }
   }
-  try { fs.writeFileSync(USERS_FILE, JSON.stringify(j, null, 2), { mode: 0o600 }); } catch (e) {
-    console.error('[astra-relay] 初始化账号数据失败:', e.message);
-  }
+  const temp = USERS_FILE + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(j, null, 2), { mode: 0o600 });
+  fs.renameSync(temp, USERS_FILE);
   return j;
 }
 
 let accounts = loadAccounts();
+const growthStore = new GrowthStore(path.join(DATA_DIR, 'growth.json'), {
+  dailyInviteLimit: Math.max(1, Math.min(100, Number(process.env.INVITE_DAILY_LIMIT || 10) || 10)),
+  identitySecret: accounts.secret,
+});
 
 function registrationOpen() { return accounts.allowRegistration !== false; }
 function findAccountById(id) { return accounts.users.find((u) => u.id === id) || null; }
 function findAccountByUsername(username) {
   const lower = normalizeUsername(username).toLowerCase();
   return accounts.users.find((u) => u.usernameLower === lower) || null;
+}
+
+function normalizeEmail(value) {
+  return String(value || '').normalize('NFKC').trim().toLowerCase();
+}
+
+function emailDomain(email) { return normalizeEmail(email).split('@').pop() || ''; }
+
+const DEFAULT_DISPOSABLE_EMAIL_DOMAINS = new Set([
+  '10minutemail.com', 'guerrillamail.com', 'mailinator.com', 'tempmail.com', 'temp-mail.org',
+  'yopmail.com', 'trashmail.com', 'getnada.com', 'dispostable.com', 'fakeinbox.com',
+]);
+
+function emailIsBlacklisted(email) {
+  const domain = emailDomain(email);
+  const blocked = new Set([...DEFAULT_DISPOSABLE_EMAIL_DOMAINS, ...splitList(process.env.EMAIL_DOMAIN_BLACKLIST).map((x) => x.toLowerCase())]);
+  return blocked.has(domain) || splitList(process.env.EMAIL_BLACKLIST).some((x) => x.toLowerCase() === normalizeEmail(email)) || growthStore.isBlacklisted({ email });
+}
+
+function emailAlreadyRegistered(email) {
+  const target = normalizeEmail(email);
+  return accounts.users.some((user) => normalizeEmail(user.email) === target);
+}
+
+function smtpConfigured() {
+  return !!(String(process.env.SMTP_HOST || '').trim() && String(process.env.SMTP_FROM || '').trim());
+}
+
+function emailCodeHash(email, code) {
+  return crypto.createHmac('sha256', accounts.secret).update(`${normalizeEmail(email)}\n${String(code)}`).digest('hex');
+}
+
+function emailRegistrationCookie(req, value, maxAgeSec) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const trustProxy = ['1', 'true', 'yes'].includes(String(process.env.TRUST_PROXY || 'true').toLowerCase());
+  const secure = (req.socket && req.socket.encrypted) || (trustProxy && forwardedProto === 'https') ? '; Secure' : '';
+  return `${EMAIL_REGISTRATION_COOKIE}=${encodeURIComponent(value)}; Path=/account/api; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
+}
+
+function verifiedRegistrationEmail(req, email) {
+  const token = getCookieValue(req, EMAIL_REGISTRATION_COOKIE);
+  if (!token) return false;
+  const key = sha256Full(token);
+  const credential = emailRegistrationTokens.get(key);
+  if (!credential || credential.email !== email || credential.expiresAt <= Date.now() || credential.ipHash !== growthStore.hashIdentity(getClientIp(req))) {
+    if (credential && credential.expiresAt <= Date.now()) emailRegistrationTokens.delete(key);
+    return false;
+  }
+  return key;
+}
+
+async function sendEmailVerification(req, res, body) {
+  if (!registrationOpen()) return sendJson(res, 403, { error: { message: '当前暂未开放注册，请联系管理员' } });
+  const email = normalizeEmail(body.email);
+  if (!EMAIL_RE.test(email) || email.length > 254) return sendJson(res, 400, { error: { message: '请输入有效邮箱地址' } });
+  if (emailIsBlacklisted(email)) return sendJson(res, 400, { error: { message: '该邮箱域名暂不支持注册' } });
+  const now = Date.now();
+  const ip = getClientIp(req);
+  if (growthStore.isBlacklisted({ email, username: body.username || '', ip })) return sendJson(res, 403, { error: { message: '注册信息命中平台黑名单，暂无法注册' } });
+  const emailKey = `e:${email}`;
+  const ipKey = `i:${growthStore.hashIdentity(ip)}`;
+  if (now - (emailSendLimits.get(emailKey) || 0) < 60_000 || now - (emailSendLimits.get(ipKey) || 0) < 30_000) {
+    return sendJson(res, 429, { error: { message: '验证码发送过于频繁，请稍后再试' } }, { 'retry-after': '60' });
+  }
+  if (!smtpConfigured()) return sendJson(res, 503, { error: { message: '邮箱验证服务尚未配置。请联系管理员配置 SMTP_HOST、SMTP_FROM，以及服务商要求的 SMTP_USER / SMTP_PASS' } });
+  emailSendLimits.set(emailKey, now); emailSendLimits.set(ipKey, now);
+  for (const [key, ts] of emailSendLimits) if (now - ts > 5 * 60_000) emailSendLimits.delete(key);
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  try {
+    const secure = !['0', 'false', 'no'].includes(String(process.env.SMTP_SECURE || 'true').toLowerCase());
+    await sendSmtpMail({
+      host: String(process.env.SMTP_HOST).trim(),
+      port: Number(process.env.SMTP_PORT || (secure ? 465 : 587)),
+      secure,
+      user: process.env.SMTP_USER || '', pass: process.env.SMTP_PASS || '', from: process.env.SMTP_FROM,
+      to: email, subject: 'ASTRA Relay 邮箱验证码',
+      text: `你的验证码是 ${code}，10 分钟内有效。若非本人操作，请忽略此邮件。`,
+    });
+  } catch (error) {
+    console.error('[astra-relay] SMTP verification email failed:', String(error.message || error).slice(0, 240));
+    return sendJson(res, 502, { error: { message: '验证码邮件发送失败，请稍后重试' } });
+  }
+  if (!emailChallenges.has(email) && emailChallenges.size >= 10000) emailChallenges.delete(emailChallenges.keys().next().value);
+  emailChallenges.set(email, { hash: emailCodeHash(email, code), expiresAt: now + EMAIL_CHALLENGE_TTL_MS, attempts: 0, verifiedAt: 0, ipHash: growthStore.hashIdentity(ip) });
+  for (const [key, credential] of emailRegistrationTokens) if (credential.expiresAt <= now) emailRegistrationTokens.delete(key);
+  for (const [key, challenge] of emailChallenges) if (challenge.expiresAt <= now) emailChallenges.delete(key);
+  for (const [key, ts] of emailSendLimits) if (now - ts > 5 * 60_000) emailSendLimits.delete(key);
+  return sendJson(res, 200, { ok: true, message: '验证码已发送，请检查收件箱和垃圾邮件' });
+}
+
+function confirmEmailVerification(req, emailValue, codeValue) {
+  const email = normalizeEmail(emailValue);
+  const challenge = emailChallenges.get(email);
+  if (!challenge || challenge.expiresAt < Date.now()) { emailChallenges.delete(email); return { ok: false, message: '验证码不存在或已过期，请重新发送' }; }
+  if (challenge.ipHash !== growthStore.hashIdentity(getClientIp(req))) return { ok: false, message: '请在发送验证码的网络环境中完成验证' };
+  if (challenge.attempts >= 5) { emailChallenges.delete(email); return { ok: false, message: '验证码尝试次数过多，请重新发送' }; }
+  challenge.attempts++;
+  const supplied = emailCodeHash(email, String(codeValue || '').trim());
+  if (!safeEq(supplied, challenge.hash)) return { ok: false, message: '验证码不正确' };
+  const token = crypto.randomBytes(32).toString('base64url');
+  const key = sha256Full(token);
+  if (!emailRegistrationTokens.has(key) && emailRegistrationTokens.size >= 10000) emailRegistrationTokens.delete(emailRegistrationTokens.keys().next().value);
+  emailRegistrationTokens.set(key, { email, ipHash: challenge.ipHash, expiresAt: Date.now() + EMAIL_REGISTRATION_TTL_MS });
+  emailChallenges.delete(email);
+  return { ok: true, email, token };
 }
 
 function activeAccountKeys(user) {
@@ -603,6 +754,8 @@ function publicAccount(user) {
   return {
     id: user.id,
     username: user.username,
+    email: user.email || '',
+    emailVerified: !!user.emailVerifiedAt,
     status: user.status,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt || 0,
@@ -661,6 +814,8 @@ function adminAccountsPayload() {
     users: accounts.users.map((u) => ({
       id: u.id,
       username: u.username,
+      email: u.email || '',
+      emailVerified: !!u.emailVerifiedAt,
       status: u.status,
       createdAt: u.createdAt,
       lastLoginAt: u.lastLoginAt || 0,
@@ -669,6 +824,7 @@ function adminAccountsPayload() {
         lastUsedAt: k.lastUsedAt || 0, lastUsedIp: k.lastUsedIp || '', revokedAt: k.revokedAt || 0,
       })),
       usage: userUsageSummary(u),
+      wallet: growthStore.summary(u.id).wallet,
     })),
     pricing: publicPricing(),
     billingTotalCost: adminBillingSummary().totalCost,
@@ -1027,17 +1183,20 @@ function addCallRecord(rec) {
   const rates = modelRateFor(billedModel, item.model);
   const okStatus = item.status >= 200 && item.status < 300;
   item.cost = billable && okStatus ? computeCost(tokens, rates) : 0;
+  item.walletOffset = 0;
   item.currency = (config.pricing && config.pricing.currency) || 'CNY';
   item.rates = { input: rates.input, output: rates.output, perCall: rates.perCall };
   if (item.userId && billable) {
     const owner = findAccountById(item.userId);
     if (owner) {
+      if (okStatus && owner.emailVerifiedAt) growthStore.markFirstSuccessfulCall(owner.id, owner.growthIdentityHashes || {});
+      if (okStatus && item.currency === 'CNY') item.walletOffset = growthStore.consume(owner.id, item.cost);
       recordUserBilling(owner, {
         id: item.id, ts: item.ts, userId: owner.id, username: owner.username,
         keyId: item.keyId, keyMask: item.keyMask,
         model: billedModel || item.model, requestedModel: item.model,
         tokens: tokens || { input: 0, output: 0, total: 0 },
-        cost: item.cost, currency: item.currency,
+        cost: item.cost, currency: item.currency, walletOffset: item.walletOffset,
         rates: item.rates, status: item.status, ms: item.ms, source: item.source,
       });
     }
@@ -1102,14 +1261,15 @@ const keyInflight = new Map();
 
 function getClientIp(req) {
   const clean = (s) => String(s || '').trim().replace(/^::ffff:/, '').slice(0, 64);
-  // 反向代理通常会写入 x-real-ip，或把真实客户端 IP 追加到 X-Forwarded-For 末尾；
-  // 优先取这两个可信位置，避免客户端伪造 X-Forwarded-For 首项绕过 IP 限流/封禁。
-  const real = req.headers['x-real-ip'];
-  if (typeof real === 'string' && real.trim()) return clean(real);
-  const h = req.headers['x-forwarded-for'];
-  if (typeof h === 'string' && h.trim()) {
-    const parts = h.split(',').map((x) => x.trim()).filter(Boolean);
-    if (parts.length) return clean(parts[parts.length - 1]);
+  // Forwarded headers are attacker-controlled unless a trusted reverse proxy strips and rewrites them.
+  if (['1', 'true', 'yes'].includes(String(process.env.TRUST_PROXY || 'true').toLowerCase())) {
+    const real = req.headers['x-real-ip'];
+    if (typeof real === 'string' && real.trim()) return clean(real);
+    const h = req.headers['x-forwarded-for'];
+    if (typeof h === 'string' && h.trim()) {
+      const parts = h.split(',').map((x) => x.trim()).filter(Boolean);
+      if (parts.length) return clean(parts[parts.length - 1]);
+    }
   }
   return clean((req.socket && req.socket.remoteAddress) || '');
 }
@@ -1308,16 +1468,19 @@ function readBody(req, limit = 64 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (c) => {
+      if (tooLarge) return;
       size += c.length;
       if (size > limit) {
+        tooLarge = true;
+        chunks.length = 0;
         reject(new Error('request body too large'));
-        req.destroy();
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => { if (!tooLarge) resolve(Buffer.concat(chunks)); });
     req.on('error', reject);
   });
 }
@@ -1558,6 +1721,12 @@ async function handleAdminApi(req, res, u) {
     return sendJson(res, 200, adminAccountsPayload());
   }
 
+  if (req.method === 'GET' && u.pathname === '/admin/api/growth') {
+    const recentOrders = growthStore.data.orders.slice(-200).reverse().map((o) => ({ userId: o.userId, outTradeNo: o.outTradeNo, orderNo: o.orderNo || '', amount: o.amount, channel: o.channel, state: o.state, createdAt: o.createdAt, paidAt: o.paidAt || 0 }));
+    const accountsWithWallet = accounts.users.map((user) => ({ userId: user.id, username: user.username, wallet: growthStore.summary(user.id).wallet }));
+    return sendJson(res, 200, { ok: true, dailyInviteLimit: growthStore.dailyInviteLimit, orders: recentOrders, accounts: accountsWithWallet, blacklist: growthStore.data.blacklist });
+  }
+
   if (req.method === 'GET' && u.pathname === '/admin/api/billing') {
     const limit = clampInt(u.searchParams.get('limit'), 100, 1, 1000);
     const rows = filterLedger({ userId: u.searchParams.get('userId') || '', days: Number(u.searchParams.get('days')) || 0 });
@@ -1716,6 +1885,13 @@ async function handleAdminApi(req, res, u) {
       return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
     }
 
+    if (action === 'growth/blacklist/add' || action === 'growth/blacklist/remove') {
+      try {
+        growthStore.updateBlacklist(String(body.kind || ''), String(body.value || ''), action.endsWith('/remove'));
+      } catch (error) { return sendJson(res, 400, { error: { message: String(error.message || '黑名单参数无效') } }); }
+      return sendJson(res, 200, { ok: true, blacklist: growthStore.data.blacklist });
+    }
+
     if (action === 'account/create') {
       const username = normalizeUsername(body.username);
       const password = typeof body.password === 'string' ? body.password : '';
@@ -1752,6 +1928,9 @@ async function handleAdminApi(req, res, u) {
       const userId = String(body.userId || '').trim();
       const idx = accounts.users.findIndex((u) => u.id === userId);
       if (idx < 0) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      const wallet = growthStore.summary(userId).wallet;
+      const pendingRecharge = growthStore.data.orders.some((order) => order.userId === userId && order.state === 'pending');
+      if (wallet.available > 0 || wallet.pending > 0 || pendingRecharge) return sendJson(res, 409, { error: { message: '该账号有钱包余额、待到账奖励或待支付订单。请先完成退款/结算，或停用账号后再尝试删除' } });
       accounts.users.splice(idx, 1);
       for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === body.userId) ledger.splice(i, 1);
       saveAccountsNow();
@@ -1925,6 +2104,39 @@ async function handleAccountApi(req, res, u) {
     return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() });
   }
 
+  if (req.method === 'GET' && p === '/account/api/growth') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    const base = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+    const summary = growthStore.summary(user.id);
+    const origin = base || `https://${String(req.headers.host || '').replace(/[^A-Za-z0-9.:[\]-]/g, '')}`;
+    summary.invite.link = `${origin}/?ref=${encodeURIComponent(summary.invite.code)}`;
+    let rechargeDisabledReason = '';
+    if ((config.pricing && config.pricing.currency) !== 'CNY') rechargeDisabledReason = '当前 API 费率币种为 USD，CNY 钱包充值暂不可用。请联系管理员切换为 CNY。';
+    else if (!mpayEnv.merchantKey || !mpayEnv.merchantSecret || !String(process.env.PUBLIC_BASE_URL || '').trim()) rechargeDisabledReason = '充值服务尚未配置，请联系管理员。';
+    else {
+      try { createMpayNotifyUrl(String(process.env.PUBLIC_BASE_URL || '').trim()); }
+      catch { rechargeDisabledReason = '充值服务配置无效，请联系管理员。'; }
+    }
+    return sendJson(res, 200, {
+      ok: true, ...summary, rechargeEnabled: !rechargeDisabledReason, rechargeDisabledReason,
+      policy: {
+        notice: '奖励金不可提现，仅可抵扣 API 调用费用。注册奖励分三期到账，每期到账后 14 天过期。充值返利延迟 7 天到账并于 14 天后过期。',
+        message: `同 IP 或设备仅限一次奖励。邀请奖励在受邀用户完成首次成功调用后发放，每日最多 ${growthStore.dailyInviteLimit} 位。异常注册、一次性邮箱和黑名单会被拦截。`,
+      },
+    });
+  }
+
+  if (req.method === 'GET' && p === '/account/api/recharge/status') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    growthStore.expireOrders();
+    const outTradeNo = String(u.searchParams.get('outTradeNo') || '').trim();
+    const order = growthStore.data.orders.find((x) => x.outTradeNo === outTradeNo && x.userId === user.id);
+    if (!order) return sendJson(res, 404, { error: { message: '充值订单不存在' } });
+    return sendJson(res, 200, { ok: true, order: { outTradeNo: order.outTradeNo, orderNo: order.orderNo || '', amount: order.amount, channel: order.channel, state: order.state, createdAt: order.createdAt, paidAt: order.paidAt || 0 } });
+  }
+
   if (req.method === 'GET' && p === '/account/api/billing') {
     const user = currentAccount(req);
     if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
@@ -1933,7 +2145,7 @@ async function handleAccountApi(req, res, u) {
     const model = (u.searchParams.get('model') || '').slice(0, 200);
     const rows = filterLedger({ userId: user.id, days, model });
     if (u.searchParams.get('format') === 'csv') {
-      const head = ['时间', '计费模型', '请求模型', '密钥掩码', '输入Token', '输出Token', '总Token', '输入单价(每百万Token)', '输出单价(每百万Token)', '按次费用', '本次费用', '币种', 'HTTP状态', '耗时(ms)'];
+      const head = ['时间', '计费模型', '请求模型', '密钥掩码', '输入Token', '输出Token', '总Token', '输入单价(每百万Token)', '输出单价(每百万Token)', '按次费用', '模型费用', '钱包抵扣', '抵扣后费用', '币种', 'HTTP状态', '耗时(ms)'];
       const escCsv = (v) => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
       const lines = [head.map(escCsv).join(',')];
       const curSym = currencySymbol((config.pricing && config.pricing.currency) || 'CNY');
@@ -1943,7 +2155,7 @@ async function handleAccountApi(req, res, u) {
           new Date(r.ts + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' '),
           r.model, r.requestedModel, r.keyMask || '', t.input || 0, t.output || 0, t.total || (t.input || 0) + (t.output || 0),
           (r.rates && r.rates.input) || 0, (r.rates && r.rates.output) || 0, (r.rates && r.rates.perCall) || 0,
-          Number(r.cost || 0).toFixed(8).replace(/\.?0+$/, '') || '0', curSym, r.status, r.ms || 0,
+          Number(r.cost || 0).toFixed(8).replace(/\.?0+$/, '') || '0', Number(r.walletOffset || 0).toFixed(8).replace(/\.?0+$/, '') || '0', Math.max(0, Number(r.cost || 0) - Number(r.walletOffset || 0)).toFixed(8).replace(/\.?0+$/, '') || '0', curSym, r.status, r.ms || 0,
         ].map(escCsv).join(','));
       }
       const csv = '\uFEFF' + lines.join('\r\n');
@@ -1999,28 +2211,108 @@ async function handleAccountApi(req, res, u) {
   const action = p.slice('/account/api/'.length);
   const ip = getClientIp(req);
 
+  if (action === 'verification/email/send') return sendEmailVerification(req, res, body);
+  if (action === 'verification/email/confirm') {
+    const result = confirmEmailVerification(req, body.email, body.code);
+    if (!result.ok) return sendJson(res, 400, { error: { message: result.message } });
+    return sendJson(res, 200, { ok: true, message: '邮箱验证成功，可继续提交注册申请' }, { 'set-cookie': emailRegistrationCookie(req, result.token, Math.floor(EMAIL_REGISTRATION_TTL_MS / 1000)) });
+  }
+
   if (action === 'register') {
     if (!registrationOpen()) return sendJson(res, 403, { error: { message: '当前暂未开放注册，请联系管理员' } });
     if (registerRateLimited(ip)) return sendJson(res, 429, { error: { message: '注册过于频繁，请稍后再试' } });
     const username = normalizeUsername(body.username);
     const password = typeof body.password === 'string' ? body.password : '';
+    const email = normalizeEmail(body.email);
+    const verifiedRegistrationKey = verifiedRegistrationEmail(req, email);
+    if (!EMAIL_RE.test(email) || email.length > 254) return sendJson(res, 400, { error: { message: '请输入有效邮箱地址' } });
+    if (emailIsBlacklisted(email)) return sendJson(res, 400, { error: { message: '该邮箱域名暂不支持注册' } });
+    if (!verifiedRegistrationKey) return sendJson(res, 403, { error: { message: '请先完成邮箱验证码验证' } });
     if (!USERNAME_RE.test(username)) return sendJson(res, 400, { error: { message: '用户名需为 2-24 位，支持字母、数字、中文、下划线、短横线和点' } });
+    if (growthStore.isBlacklisted({ email, username, ip })) return sendJson(res, 403, { error: { message: '注册信息命中平台黑名单，暂无法注册' } });
     if (password.trim().length < 6 || password.length > 128) return sendJson(res, 400, { error: { message: '密码长度需为 6-128 位' } });
     if (findAccountByUsername(username)) return sendJson(res, 409, { error: { message: '该用户名已被使用' } });
+    if (emailAlreadyRegistered(email)) return sendJson(res, 409, { error: { message: '该邮箱已关联其他账号' } });
+    const deviceId = String(body.deviceId || req.headers['x-device-id'] || '').trim();
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(deviceId)) return sendJson(res, 400, { error: { message: '设备标识无效，请刷新页面后重试' } });
+    const identities = { ipHash: growthStore.hashIdentity(ip), deviceHash: growthStore.hashIdentity(deviceId) };
     const user = {
       id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
       passwordHash: hashPassword(password), status: 'pending',
+      email, emailVerifiedAt: Date.now(), growthIdentityHashes: identities,
       createdAt: Date.now(), lastLoginAt: 0, keys: [],
     };
+    const inviteCode = String(body.inviteCode || new URL(req.url, 'http://local').searchParams.get('ref') || '').trim();
     accounts.users.push(user);
+    if (inviteCode) growthStore.linkInvitee(user.id, inviteCode);
+    growthStore.grantSignup(user.id, identities);
     saveAccountsNow();
+    emailRegistrationTokens.delete(verifiedRegistrationKey);
     return sendJson(res, 200, {
       ok: true,
       pending: true,
       user: { username: user.username, status: 'pending' },
       allowRegistration: registrationOpen(),
       message: '注册申请已提交，请等待管理员审核通过后登录',
-    });
+    }, { 'set-cookie': emailRegistrationCookie(req, '', 0) });
+  }
+
+  if (action === 'recharge') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    if (!user.emailVerifiedAt) return sendJson(res, 403, { error: { message: '请先验证邮箱后再充值' } });
+    if ((config.pricing && config.pricing.currency) !== 'CNY') return sendJson(res, 400, { error: { message: '当前 API 费率币种为 USD，CNY 钱包充值暂不可用。请将费率币种切换为 CNY' } });
+    const amountText = String(body.amount ?? '').trim();
+    const amountNumber = Number(amountText);
+    if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amountText) || !Number.isFinite(amountNumber) || amountNumber < 0.01 || amountNumber > 1000000) return sendJson(res, 400, { error: { message: '充值金额需为 ¥0.01 至 ¥1,000,000.00，最多两位小数' } });
+    const channel = Number(body.channel);
+    if (![1, 2].includes(channel)) return sendJson(res, 400, { error: { message: '请选择微信或支付宝' } });
+    growthStore.expireOrders();
+    const amount = amountNumber.toFixed(2);
+    const slotKey = `${channel}:${amount}`;
+    const existingSlot = growthStore.data.orders.find((o) => o.state === 'pending' && Number(o.channel) === channel && String(o.amount) === amount);
+    if (existingSlot) {
+      if (existingSlot.userId !== user.id) return sendJson(res, 409, { error: { message: '该支付渠道和金额已有待支付订单。请使用其他金额，或等待该订单完成/过期。' } });
+      return sendJson(res, 200, { ok: true, paymentUrl: existingSlot.paymentUrl, orderNo: existingSlot.orderNo || '', outTradeNo: existingSlot.outTradeNo, amount, channel, expiresAt: existingSlot.expiresAt || 0, reused: true });
+    }
+    if (activeMpayOrderSlots.has(slotKey)) return sendJson(res, 409, { error: { message: '相同渠道和金额的充值订单正在创建，请稍后重试或更改金额' } });
+    const todayStart = Date.now() - 24 * 60 * 60 * 1000;
+    const pending = growthStore.data.orders.filter((o) => o.userId === user.id && o.state === 'pending' && o.createdAt > todayStart);
+    if (pending.length >= 3) return sendJson(res, 429, { error: { message: '待支付订单较多，请先完成或等待订单过期' } });
+    const publicBaseUrl = String(process.env.PUBLIC_BASE_URL || '').trim();
+    let notifyUrl, client;
+    try {
+      notifyUrl = createMpayNotifyUrl(publicBaseUrl);
+      client = createMpayClient(mpayEnv);
+    } catch (error) { return sendJson(res, 503, { error: { message: String(error.message || error) } }); }
+    activeMpayOrderSlots.set(slotKey, user.id);
+    try {
+    const outTradeNo = `as_${user.id.slice(-16)}_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+    const returnUrl = new URL(`/?pay=${encodeURIComponent(outTradeNo)}`, publicBaseUrl).href;
+    let providerOrder;
+    try {
+      providerOrder = await client.createOrder({ outTradeNo, amount, channel, notifyUrl, attach: user.id, returnUrl, expiresIn: 600 });
+    } catch (error) {
+      console.error('[astra-relay] mPay create order failed:', String(error.message || error).slice(0, 200));
+      return sendJson(res, 502, { error: { message: `创建支付订单失败：${String(error.message || '支付服务暂不可用').slice(0, 160)}` } });
+    }
+    let payUrl = '';
+    try {
+      const providerBase = new URL(mpayEnv.baseUrl);
+      const candidate = new URL(String(providerOrder.payPath || ''), providerBase);
+      const providerOrderNo = String(providerOrder.orderNo || '');
+      const expiresAt = Number(providerOrder.expiresAt || 0);
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(providerOrderNo) || providerOrder.outTradeNo !== outTradeNo || providerOrder.state !== 'pending' || providerOrder.amount !== amount || Number(providerOrder.channel) !== channel || !Number.isFinite(expiresAt) || expiresAt * 1000 <= Date.now() || candidate.origin !== providerBase.origin || candidate.pathname !== `/pay/${providerOrderNo}` || candidate.search || candidate.hash) throw new Error('mPay 返回的订单信息无效');
+      payUrl = candidate.href;
+    } catch (error) {
+      console.error('[astra-relay] mPay returned invalid order data:', String(error.message || error).slice(0, 160));
+      return sendJson(res, 502, { error: { message: '支付服务返回的订单信息无效，请稍后重试' } });
+    }
+    growthStore.createOrder({ userId: user.id, outTradeNo, orderNo: String(providerOrder.orderNo || ''), amount, channel, paymentUrl: payUrl, expiresAt: Number(providerOrder.expiresAt || 0) * 1000 });
+    return sendJson(res, 200, { ok: true, paymentUrl: payUrl, orderNo: providerOrder.orderNo || '', outTradeNo, amount, channel, expiresAt: Number(providerOrder.expiresAt || 0) * 1000 });
+    } finally {
+      if (activeMpayOrderSlots.get(slotKey) === user.id) activeMpayOrderSlots.delete(slotKey);
+    }
   }
 
   if (action === 'login') {
@@ -2768,7 +3060,7 @@ function recentCallEntry(item) {
     ms: item.ms || 0, ip: item.ip || '', model: item.model || '', resolvedModel: item.resolvedModel || '',
     source: item.source || '', keyId: item.keyId || '', keyMask: item.keyMask || '', keyHash: item.keyHash || '',
     stream: !!item.stream, tokens: item.tokens || { input: 0, output: 0, total: 0 },
-    cost: Number(item.cost) || 0, currency: item.currency || 'CNY',
+    cost: Number(item.cost) || 0, walletOffset: Number(item.walletOffset) || 0, currency: item.currency || 'CNY',
     error: item.error || '', blocked: !!item.blocked, rateLimited: !!item.rateLimited, auth: !!item.auth,
     ua: String(item.ua || '').slice(0, 120),
   };
@@ -4086,6 +4378,49 @@ const server = http.createServer(async (req, res) => {
         pricing: publicPricing(),
         admin: '/admin',
       });
+    }
+
+    if (req.method === 'POST' && u.pathname === '/mpay/notify') {
+      let rawBody;
+      try { rawBody = await readBody(req, 32 * 1024); }
+      catch { status = 413; res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('payload too large'); }
+      const checked = verifyMpayCallback({ url: req.url, headers: req.headers, rawBody, secret: mpayEnv.merchantSecret, nonceGuard: mpayCallbackNonceGuard, identity: mpayEnv.merchantKey || 'mpay' });
+      if (!checked.ok) {
+        status = 401;
+        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end(checked.code || 'signature invalid');
+      }
+      const payload = checked.payload || {};
+      const callbackEvent = String(req.headers['x-mpay-event'] || '');
+      const callbackOrderNo = String(req.headers['x-mpay-order-no'] || '');
+      if (payload.event !== 'order.paid' || callbackEvent !== payload.event) {
+        status = 400;
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end('unsupported event');
+      }
+      if (!payload.orderNo || !payload.outTradeNo || callbackOrderNo !== String(payload.orderNo)) {
+        status = 400;
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end('invalid order identifiers');
+      }
+      const localOrder = growthStore.data.orders.find((order) => order.outTradeNo === String(payload.outTradeNo));
+      if (!localOrder || String(localOrder.userId) !== String(payload.attach || '') || String(payload.reallyAmount || '') !== String(payload.amount || '')) {
+        status = localOrder ? 409 : 404;
+        res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end(localOrder ? 'payment details mismatch' : 'ORDER_NOT_FOUND');
+      }
+      const paid = growthStore.confirmPaid({
+        outTradeNo: payload.outTradeNo, orderNo: payload.orderNo, channel: payload.channel,
+        amount: payload.amount, paidAt: payload.paidAt,
+      });
+      if (!paid.ok) {
+        status = paid.code === 'ORDER_NOT_FOUND' ? 404 : 409;
+        res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end(paid.code);
+      }
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end('success');
     }
 
     if (req.method === 'GET' && u.pathname === '/admin') {

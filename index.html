@@ -48,7 +48,7 @@ button { cursor: pointer; }
 .sidebar {
   width: var(--sidebar-w); flex-shrink: 0; position: fixed; inset: 0 auto 0 0; z-index: 40;
   background: rgba(9, 14, 26, .86); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-  border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 20px 14px 14px;
+  border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 20px 14px 14px; overflow-y:auto; overscroll-behavior:contain;
 }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 8px 20px; }
 .brand-mark { width: 36px; height: 36px; border-radius: 11px; background: var(--grad); display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px -6px rgba(124,108,255,.55); flex-shrink: 0; }
@@ -258,10 +258,36 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 .progress { height: 6px; border-radius: 99px; background: rgba(148,163,184,.12); overflow: hidden; margin-top: 6px; }
 .progress > i { display: block; height: 100%; background: var(--grad); border-radius: 99px; }
 .banner-tip { padding: 12px 16px; border-radius: 12px; background: rgba(56,189,248,.07); border: 1px solid rgba(56,189,248,.2); color: #bae6fd; font-size: 12.5px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.growth-hero { background:linear-gradient(125deg,rgba(124,108,255,.2),rgba(15,23,42,.82) 55%,rgba(34,211,238,.1)); border-color:rgba(124,108,255,.26); }
+.wallet-grid { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(260px,.8fr); gap:16px; margin-top:16px; }
+.wallet-balance { min-height:168px; padding:22px; position:relative; overflow:hidden; background:linear-gradient(135deg,rgba(124,108,255,.17),rgba(15,23,42,.78) 65%,rgba(34,211,238,.08)); }
+.wallet-balance::after { content:''; position:absolute; width:200px; height:200px; right:-75px; top:-95px; border-radius:50%; background:radial-gradient(circle,rgba(124,108,255,.2),transparent 70%); pointer-events:none; }
+.wallet-number { font-size:34px; font-weight:800; line-height:1.2; margin:10px 0 4px; font-variant-numeric:tabular-nums; }
+.wallet-meta { display:flex; gap:16px; flex-wrap:wrap; color:var(--muted); font-size:12.5px; }
+.wallet-meta b { color:var(--text); font-variant-numeric:tabular-nums; }
+.growth-reward-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; }
+.growth-reward { padding:15px 16px; min-height:112px; }
+.growth-reward strong { display:block; font-size:17px; margin:7px 0 2px; }
+.growth-reward > span:last-child { color:var(--muted); font-size:12px; }
+.invite-link-box { display:flex; align-items:center; gap:8px; margin-top:13px; padding:9px; background:rgba(2,6,23,.45); border:1px solid var(--line); border-radius:11px; }
+.invite-link-box code { min-width:0; flex:1; overflow:auto; white-space:nowrap; font-size:12px; color:#c7d2fe; }
+.growth-status { min-height:1.4em; margin:9px 0 0; font-size:12px; color:var(--muted); }
+.growth-status.error { color:#fda4af; }
+.growth-status.success { color:#6ee7b7; }
+.payment-link { display:inline-block; margin-top:8px; color:#c7d2fe; text-decoration:underline; }
+.wallet-table { scroll-margin-top:12px; }
+.reward-expiry { white-space:nowrap; }
+#billingTable { min-width:930px; }
+.verification-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.verification-row .input { flex:1 1 150px; min-width:130px; }
+.verify-status { min-height:1.4em; margin:7px 0 0; color:var(--muted); font-size:12px; }
+.verify-status.error { color:#fda4af; }
+.verify-status.success { color:#6ee7b7; }
 
 @media (max-width: 1100px) {
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .row-2-1 { grid-template-columns: 1fr; }
+  .growth-reward-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
 @media (max-width: 820px) {
   .sidebar { transform: translateX(-100%); transition: transform .25s ease; box-shadow: 24px 0 60px rgba(0,0,0,.6); }
@@ -277,6 +303,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   .hero { padding: 22px 18px; }
   .hero h2 { font-size: 20px; }
   .grid-3, .grid-2 { grid-template-columns: 1fr; }
+  .wallet-grid { grid-template-columns:1fr; }
   .suggestions { grid-template-columns: 1fr; }
   .chat-shell { height: calc(100vh - 60px - 34px); }
   .chat-toolbar select { max-width: 170px; }
@@ -288,6 +315,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   .stat-value { font-size: 21px; }
   .stat-sub { font-size: 11px; gap: 4px; flex-direction: column; }
   .model-grid { grid-template-columns: 1fr; }
+  .growth-reward-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  .growth-reward { min-height:100px; padding:13px; }
+  .wallet-number { font-size:29px; }
+  .verification-row .input { flex-basis:100%; }
+  .verification-row .btn { flex:1 1 auto; }
   .topbar-right .btn-hide-m { display: none; }
 }
 
@@ -343,6 +375,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .msg-bubble { max-width:100%; }
   .msg-main { max-width:calc(100% - 42px); }
   .modal { padding:22px 18px; border-radius:17px; }
+  .invite-link-box { align-items:stretch; flex-direction:column; }
+  .invite-link-box .btn { align-self:flex-start; }
 }
 @media (max-width:360px) {
   .grid-4 { grid-template-columns:1fr; }
@@ -376,6 +410,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     <button class="nav-item" data-nav="agents" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="3"/><path d="M9 11l-2 2 2 2M15 11l2 2-2 2M9 2h6M12 2v4"/></svg>Codex / 智能体</button>
 
     <div class="nav-group-label">个人中心</div>
+    <button class="nav-item" data-nav="growth" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M7 9h10M7 13h4M17 16h.01M12 2v3M7 3l1 2M17 3l-1 2"/></svg>钱包与邀请<span class="lock-tag" id="lockGrowth" hidden>登录</span></button>
     <button class="nav-item" data-nav="billing" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12a2 2 0 012 2v16l-3-2-3 2-3-2-3 2-3-2-3 2V4a2 2 0 012-2z"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>费用账单<span class="lock-tag" id="lockBilling" hidden>登录</span></button>
     <button class="nav-item" data-nav="logs" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16"/></svg>调用记录<span class="lock-tag" id="lockLogs" hidden>登录</span></button>
     <button class="nav-item" data-nav="keys" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3M17 6l3 3M14 9l2.5 2.5"/></svg>API 密钥<span class="lock-tag" id="lockKeys" hidden>登录</span></button>
@@ -441,7 +476,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             <div class="stat-sub" id="ovTokensSub">输入 — · 输出 —</div>
           </div>
           <div class="card stat-card">
-            <div class="stat-label">累计费用<div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="3"/><circle cx="12" cy="12" r="3"/><path d="M6 9h.01M18 15h.01"/></svg></div></div>
+            <div class="stat-label">抵扣后费用<div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="3"/><circle cx="12" cy="12" r="3"/><path d="M6 9h.01M18 15h.01"/></svg></div></div>
             <div class="stat-value tnum grad-text" id="ovCost">—</div>
             <div class="stat-sub" id="ovCostSub">今日 — · 24小时 —</div>
           </div>
@@ -469,7 +504,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
           </div>
         </div>
 
-        <div class="grid-3 mt-16" id="ovQuickCards">
+        <div class="grid-4 mt-16" id="ovQuickCards">
           <div class="card card-pad">
             <div class="flex between"><b>在线体验对话</b><span class="pill blue">流式输出</span></div>
             <p class="muted small">无需编写代码，直接在网页中测试各个模型的推理与对话效果。</p>
@@ -484,6 +519,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             <div class="flex between"><b>计费规则说明</b><span class="pill green">失败不计费</span></div>
             <p class="muted small">按实际命中模型与 Token 用量计费；拉取模型列表与失败请求不收取费用。</p>
             <button class="btn sm" type="button" data-nav="models">查看模型费率 →</button>
+          </div>
+          <div class="card card-pad">
+            <div class="flex between"><b>邀请好友得奖励</b><span class="pill amber">双方各 ¥1</span></div>
+            <p class="muted small">注册礼、首次调用奖励与充值返利统一记入奖励钱包，可抵扣 API 调用费用。</p>
+            <button class="btn sm" type="button" data-nav="growth">查看钱包与邀请 →</button>
           </div>
         </div>
       </section>
@@ -530,6 +570,69 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
         <div class="model-grid" id="modelGrid"></div>
       </section>
 
+      <!-- 钱包与邀请 -->
+      <section class="view" id="view-growth">
+        <div class="card card-pad growth-hero">
+          <div class="flex between wrap" style="gap:14px;align-items:flex-start;">
+            <div>
+              <span class="pill purple">邀请有礼 · 奖励可抵 API 费用</span>
+              <h2 style="font-size:23px;margin:12px 0 5px;">钱包与邀请</h2>
+              <p class="muted" style="font-size:13px;max-width:720px;">充值后可用于抵扣 API 调用费用。分享邀请链接，好友完成注册与首次成功调用后，双方均可获得奖励。</p>
+            </div>
+            <button class="btn sm" type="button" id="btnGrowthRefresh">刷新数据</button>
+          </div>
+        </div>
+
+        <div id="growthLoadStatus" class="banner-tip mt-16" role="status">正在加载钱包与邀请信息…</div>
+        <div id="growthContent" class="hidden">
+          <div class="wallet-grid">
+            <section class="card wallet-balance" aria-labelledby="walletBalanceHeading">
+              <div class="stat-label" id="walletBalanceHeading">可用余额 <span class="pill green">抵扣 API 调用费用</span></div>
+              <div class="wallet-number grad-text tnum" id="growthAvailable">¥0.00</div>
+              <div class="wallet-meta"><span>待入账 <b id="growthPending">¥0.00</b></span><span>奖励金按规则到账并自动抵扣</span></div>
+            </section>
+            <section class="card card-pad" aria-labelledby="rechargeHeading">
+              <h3 class="card-title" id="rechargeHeading">账户充值</h3>
+              <p class="card-sub">支付成功后将更新余额。充值返利将在确认后延迟到账。</p>
+              <form id="rechargeForm" style="margin-top:14px;">
+                <div class="field"><label for="rechargeAmount">充值金额（CNY）</label><input class="input" id="rechargeAmount" type="number" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="50.00" required /></div>
+                <div class="field"><label for="rechargeChannel">支付方式</label><select class="input" id="rechargeChannel"><option value="1">微信支付</option><option value="2">支付宝</option></select></div>
+                <button class="btn primary" type="submit" id="btnRecharge">前往支付</button>
+                <p class="growth-status" id="rechargeAvailability" role="status" hidden></p>
+                <p class="growth-status" id="rechargeStatus" role="status"></p>
+                <a class="payment-link hidden" id="rechargePaymentLink" target="_blank" rel="noopener noreferrer">前往支付（新窗口）</a>
+              </form>
+            </section>
+          </div>
+
+          <div class="card card-pad mt-16">
+            <div class="flex between wrap" style="gap:12px;">
+              <div><h3 class="card-title">邀请好友</h3><p class="card-sub">好友完成验证并成功调用一次 API 后，双方获得 ¥1 邀请奖励。</p></div>
+              <div class="flex wrap"><span class="pill blue">已完成 <b id="growthInviteCount">0</b></span><span class="pill gray">今日剩余 <b id="growthInviteRemaining">—</b></span></div>
+            </div>
+            <div class="invite-link-box"><code id="growthInviteLink">登录后加载邀请链接</code><button class="btn sm" type="button" id="btnCopyInvite" disabled>复制邀请链接</button></div>
+          </div>
+
+          <div class="mt-16">
+            <h3 class="card-title" style="margin:0 0 11px;">新用户奖励</h3>
+            <div class="growth-reward-grid">
+              <div class="card growth-reward"><span class="pill purple">注册礼</span><strong>¥3</strong><span>注册奖励分期到账</span></div>
+              <div class="card growth-reward"><span class="pill blue">首次调用</span><strong>¥2</strong><span>首次成功调用后发放</span></div>
+              <div class="card growth-reward"><span class="pill green">邀请双方</span><strong>各 ¥1</strong><span>好友首次成功调用后发放</span></div>
+              <div class="card growth-reward"><span class="pill amber">首次充值</span><strong>返 15%</strong><span>充值确认后延迟 7 天</span></div>
+              <div class="card growth-reward"><span class="pill gray">后续充值</span><strong>返 8%</strong><span>充值确认后延迟 7 天</span></div>
+            </div>
+          </div>
+
+          <div class="card mt-16">
+            <div class="card-head"><div><h3 class="card-title">奖励流水</h3><p class="card-sub">奖励状态、到账时间与有效期以服务端记录为准</p></div></div>
+            <div class="table-wrap wallet-table" tabindex="0" role="region" aria-label="钱包流水"><table class="tbl"><thead><tr><th scope="col">时间</th><th scope="col">流水内容</th><th scope="col">金额</th><th scope="col">状态</th><th scope="col">可用时间 / 到期时间</th></tr></thead><tbody id="growthRewardsTbody"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody></table></div>
+          </div>
+
+          <div class="banner-tip mt-16" id="growthPolicyTip">奖励金不可提现，可用于抵扣以人民币计费的 API 调用费用。每笔奖励到账后 14 天过期。同 IP 或设备的账号仅可领取一次注册与首次调用奖励。</div>
+        </div>
+      </section>
+
       <!-- 费用账单 -->
       <section class="view" id="view-billing">
         <div class="card card-pad" style="margin-bottom:16px;">
@@ -557,7 +660,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
         <div class="grid-4">
           <div class="card stat-card">
-            <div class="stat-label">筛选区间费用合计</div>
+            <div class="stat-label">筛选区间抵扣后费用</div>
             <div class="stat-value tnum grad-text" id="billCost">¥0.00</div>
             <div class="stat-sub" id="billCostSub">—</div>
           </div>
@@ -580,17 +683,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
         <div class="card mt-16">
           <div class="card-head">
-            <div><h3 class="card-title">费用明细清单</h3><p class="card-sub">每笔调用均记录当时的费率快照，修改模型费率不会影响历史账单</p></div>
+            <div><h3 class="card-title">费用明细清单</h3><p class="card-sub">展示模型费用、钱包抵扣与抵扣后费用。费率快照保留每笔调用当时使用的单价。</p></div>
             <select id="billPageSize" class="input" style="width:auto;padding:6px 10px;font-size:12px;">
               <option value="20">每页 20 条</option>
               <option value="50">每页 50 条</option>
               <option value="100">每页 100 条</option>
             </select>
           </div>
-          <div class="table-wrap">
-            <table class="tbl">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="费用明细清单">
+            <table class="tbl" id="billingTable">
               <thead><tr>
-                <th>时间</th><th>计费模型</th><th>Token（入/出/总）</th><th>费率快照（输入/输出·每百万）</th><th>状态</th><th style="text-align:right">费用</th>
+                <th scope="col">时间</th><th scope="col">计费模型</th><th scope="col">Token（入/出/总）</th><th scope="col">费率快照（输入/输出·每百万）</th><th scope="col">状态</th><th scope="col" style="text-align:right">模型费用</th><th scope="col" style="text-align:right">钱包抵扣</th><th scope="col" style="text-align:right">抵扣后费用</th>
               </tr></thead>
               <tbody id="billTbody"></tbody>
             </table>
@@ -902,12 +1005,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     </form>
 
     <form id="registerForm" class="hidden">
-      <div id="regMsg"></div>
-      <div class="field"><label for="regUser">设置用户名（2-32 个字符）</label><input class="input" id="regUser" required minlength="2" maxlength="32" autocomplete="username" placeholder="字母、数字、下划线或中文均可"></div>
+      <div id="regMsg" role="status"></div>
+      <div id="regInviteNotice" class="banner-tip hidden" style="margin:10px 0 14px;"></div>
+      <div class="field"><label for="regUser">设置用户名（2-24 个字符）</label><input class="input" id="regUser" required minlength="2" maxlength="24" autocomplete="username" placeholder="字母、数字、下划线或中文均可"></div>
+      <div class="field"><label for="regEmail">邮箱地址</label><input class="input" id="regEmail" type="email" required maxlength="254" autocomplete="email" placeholder="用于接收邮箱验证码"></div>
+      <div class="field"><label for="regEmailCode">邮箱验证码</label><div class="verification-row"><input class="input mono" id="regEmailCode" type="text" required inputmode="numeric" autocomplete="one-time-code" minlength="6" maxlength="6" pattern="[0-9]{6}" aria-describedby="regVerifyStatus" placeholder="输入 6 位验证码"><button class="btn sm" type="button" id="btnSendEmailCode">发送验证码</button><button class="btn sm" type="button" id="btnConfirmEmailCode">验证邮箱</button></div><p class="verify-status" id="regVerifyStatus" role="status">请先发送验证码并完成邮箱验证。</p></div>
       <div class="field"><label for="regPass">设置密码（至少 6 位）</label><input class="input" type="password" id="regPass" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="至少 6 位密码"></div>
       <div class="field"><label for="regPass2">确认密码</label><input class="input" type="password" id="regPass2" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"></div>
       <button class="btn primary" type="submit" id="btnRegSubmit" style="width:100%;margin-top:4px;">提交注册申请</button>
-      <p class="muted small" style="margin:12px 0 0;line-height:1.6;">说明：注册采用管理员审核制。提交申请后需管理员在后台审核通过，您才能登录并创建 API 密钥，系统不会直接发放密钥。</p>
+      <p class="muted small" style="margin:12px 0 0;line-height:1.6;">说明：注册采用邮箱验证与管理员审核。提交申请后需审核通过，您才能登录并创建 API 密钥。奖励需符合防刷规则。</p>
     </form>
 
     <div id="regDonePane" class="hidden">
@@ -972,6 +1078,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     overview: { title: '概览', sub: '查看调用量、Token 消耗、费用趋势与服务状态', auth: false },
     chat: { title: '在线对话', sub: '直接在网页中测试模型对话与推理效果', auth: false },
     models: { title: '模型广场', sub: '浏览全部在线模型与实时调用费率', auth: false },
+    growth: { title: '钱包与邀请', sub: '管理 API 余额、充值与邀请奖励', auth: true },
     billing: { title: '费用账单', sub: '个人中心 · 用量统计、逐笔费用明细与 CSV 导出', auth: true },
     logs: { title: '调用记录与 IP', sub: '个人中心 · 查看账号请求明细、来源 IP 分布与客户端类型', auth: true },
     agents: { title: 'Codex / 本地智能体接入', sub: '一键安装配置 Codex CLI、本地 127.0.0.1 代理桥接与常见客户端接入', auth: false },
@@ -1004,12 +1111,40 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     abort: null,
     codeTab: 'curl',
     bill: { days: 30, model: '', offset: 0, limit: 20, total: 0, currencySymbol: '¥' },
+    billingRequestId: 0,
+    myLogsRequestId: 0,
+    growth: null,
+    growthLoaded: false,
+    growthLoading: false,
+    growthRequestId: 0,
+    growthAccountEpoch: 0,
+    inviteCode: '',
+    verifiedEmail: '',
+    sentEmail: '',
+    verificationBusy: false,
+    emailCooldownUntil: 0,
+    emailCooldownTimer: null,
+    deviceId: '',
+    paymentReturnOrderNo: '',
+    paymentCreating: false,
   };
   let msgSeq = 0;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const readStore = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const writeStore = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch {} };
+  function getDeviceId() {
+    const key = 'astra_device_id';
+    const existing = readStore(key);
+    if (existing && /^[a-f0-9-]{32,36}$/i.test(existing)) return existing;
+    let id = '';
+    try { id = crypto.randomUUID(); } catch {
+      try { const bytes = new Uint8Array(16); crypto.getRandomValues(bytes); id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''); } catch {}
+    }
+    if (!id) id = 'xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+    writeStore(key, id);
+    return id;
+  }
 
   let toastTimer = null;
   function toast(msg) {
@@ -1070,10 +1205,212 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     try { j = await resp.json(); } catch {}
     if (!resp.ok) {
       const err = new Error((j && j.error && j.error.message) || (typeof (j && j.error) === 'string' ? j.error : '') || `请求失败（HTTP ${resp.status}）`);
-      err.status = resp.status; err.body = j;
+      err.status = resp.status; err.body = j; err.retryAfter = Number(resp.headers.get('Retry-After')) || 0;
       throw err;
     }
     return j;
+  }
+
+  function growthDate(value) {
+    if (value == null || value === '') return '—';
+    let d;
+    if (typeof value === 'number' || /^\d+(\.\d+)?$/.test(String(value))) {
+      let ms = Number(value);
+      if (ms > 0 && ms < 1e12) ms *= 1000;
+      d = new Date(ms);
+    } else d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  function growthRewardStatus(status) {
+    const key = String(status || '').toLowerCase();
+    const map = { available: ['可用', 'green'], credited: ['已到账', 'green'], paid: ['已到账', 'green'], pending: ['待到账', 'amber'], held: ['待审核', 'amber'], expired: ['已过期', 'gray'], used: ['已抵扣', 'blue'], rejected: ['未发放', 'red'], cancelled: ['已取消', 'gray'] };
+    return map[key] || [status ? String(status) : '处理中', 'blue'];
+  }
+  function rechargeDisabledReason(data) {
+    if (data?.rechargeEnabled === false) return data.rechargeDisabledReason || '充值暂不可用，请联系管理员。';
+    if (!state.user?.emailVerified) return '此账号尚未验证邮箱。请联系管理员处理后再充值。';
+    if (state.pricing?.currency === 'USD') return '当前 API 费率使用美元，人民币钱包充值暂不可用。';
+    return '';
+  }
+  function updateRechargeControls() {
+    const reason = rechargeDisabledReason(state.growth);
+    const availability = $('rechargeAvailability');
+    availability.textContent = reason;
+    availability.hidden = !reason;
+    $('btnRecharge').disabled = state.paymentCreating || !!reason;
+  }
+  function setRechargeStatus(message, kind) {
+    const status = $('rechargeStatus');
+    status.className = 'growth-status' + (kind ? ' ' + kind : '');
+    status.textContent = message;
+  }
+  function clearRechargeTracking() {
+    const url = new URL(location.href);
+    if (url.searchParams.get('pay') === state.paymentReturnOrderNo) {
+      url.searchParams.delete('pay');
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    }
+    state.paymentReturnOrderNo = '';
+    const link = $('rechargePaymentLink');
+    link.classList.add('hidden');
+    link.removeAttribute('href');
+  }
+  function rememberRechargeReturn(outTradeNo) {
+    state.paymentReturnOrderNo = outTradeNo;
+    const url = new URL(location.href);
+    url.searchParams.set('pay', outTradeNo);
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  }
+  function resetGrowthAccount() {
+    state.growth = null;
+    state.growthLoaded = false;
+    state.growthLoading = false;
+    state.growthRequestId++;
+    state.growthAccountEpoch++;
+    state.paymentCreating = false;
+    setRechargeStatus('');
+    $('btnGrowthRefresh').disabled = false;
+    $('growthContent').classList.add('hidden');
+  }
+  function renderGrowth(data) {
+    const payload = data || state.growth;
+    if (!payload) return;
+    const wallet = payload.wallet || {};
+    const currency = String(wallet.currency || payload.currency || 'CNY').toUpperCase();
+    const sym = currencySymFromCode(currency);
+    $('growthAvailable').textContent = fmtMoney(wallet.available, sym);
+    $('growthPending').textContent = fmtMoney(wallet.pending, sym);
+    const invite = payload.invite || {};
+    const stats = invite.stats || {};
+    const count = Number(stats.completed ?? stats.successfulInvites ?? stats.count ?? invite.completedCount ?? 0) || 0;
+    $('growthInviteCount').textContent = fmtNum(count);
+    const limit = Number(stats.dailyLimit ?? invite.dailyLimit ?? (payload.policy || {}).dailyInviteLimit);
+    const used = Number(stats.today ?? stats.todayCount ?? invite.todayCount);
+    const remaining = Number(stats.remainingToday ?? invite.remainingToday);
+    $('growthInviteRemaining').textContent = Number.isFinite(remaining) ? fmtNum(Math.max(0, remaining)) : (Number.isFinite(limit) && Number.isFinite(used) ? fmtNum(Math.max(0, limit - used)) : '—');
+    const code = String(invite.code || '');
+    const link = String(invite.link || (code ? location.origin + '/?ref=' + encodeURIComponent(code) : ''));
+    $('growthInviteLink').textContent = link || '邀请链接暂不可用，请刷新后重试';
+    $('btnCopyInvite').disabled = !link;
+    const rows = Array.isArray(payload.rewards) ? payload.rewards : [];
+    $('growthRewardsTbody').innerHTML = rows.length ? rows.map((r) => {
+      const [label, color] = growthRewardStatus(r.status);
+      const name = r.title || r.description || r.reason || r.type || r.kind || '账户奖励';
+      const amount = Number(r.amount || 0);
+      const sign = amount > 0 ? '+' : '';
+      const period = [r.availableAt || r.creditedAt ? '可用 ' + growthDate(r.availableAt || r.creditedAt) : '', r.expiresAt ? '到期 ' + growthDate(r.expiresAt) : ''].filter(Boolean).join(' · ') || '—';
+      const remaining = Number(r.remaining);
+      const partial = remaining > 0 && remaining < amount && (r.status === 'available' || r.status === 'pending');
+      return `<tr><td class="tnum reward-expiry">${esc(growthDate(r.createdAt || r.ts))}</td><td>${esc(name)}</td><td class="tnum"><b>${sign}${esc(fmtMoney(amount, sym))}</b>${partial ? `<div class="small muted">剩余 ${esc(fmtMoney(remaining, sym))}</div>` : ''}</td><td><span class="pill ${color}">${esc(label)}</span></td><td class="small muted reward-expiry">${esc(period)}</td></tr>`;
+    }).join('') : '<tr><td colspan="5" class="muted">暂时没有钱包流水。充值或获得奖励后会显示在这里。</td></tr>';
+    const policy = payload.policy || {};
+    const policyText = [policy.notice, Number.isFinite(limit) ? `每位邀请人每天最多获得 ${limit} 位好友的邀请奖励。` : '邀请奖励有每日上限。', '重复 IP 或设备的账号可能无法获得奖励。'];
+    $('growthPolicyTip').textContent = policyText.filter(Boolean).join(' ');
+    updateRechargeControls();
+    $('growthContent').classList.remove('hidden');
+    $('growthLoadStatus').classList.add('hidden');
+  }
+  async function loadGrowth(force) {
+    if (!state.user) {
+      $('growthContent').classList.add('hidden');
+      $('growthLoadStatus').textContent = '登录状态已失效。请使用右上角「登录 / 注册」重新登录后查看钱包与奖励。';
+      $('growthLoadStatus').classList.remove('hidden');
+      return;
+    }
+    if (state.growthLoading || (state.growthLoaded && !force && !state.paymentReturnOrderNo)) return;
+    const requestId = ++state.growthRequestId;
+    state.growthLoading = true;
+    const refresh = $('btnGrowthRefresh');
+    if (refresh) refresh.disabled = true;
+    if (!state.growth) {
+      $('growthLoadStatus').textContent = '正在加载钱包与邀请信息…';
+      $('growthLoadStatus').classList.remove('hidden');
+    }
+    try {
+      if (state.paymentReturnOrderNo) await checkRechargeReturn(requestId);
+      if (requestId !== state.growthRequestId) return;
+      const data = await apiFetch('/account/api/growth');
+      if (requestId !== state.growthRequestId) return;
+      state.growth = data || {};
+      state.growthLoaded = true;
+      renderGrowth(state.growth);
+    } catch (err) {
+      if (requestId !== state.growthRequestId) return;
+      if (err.status === 401) {
+        clearCurrentAccount();
+        renderUserChrome();
+        renderOverview(); renderChatKeyUi();
+      } else if (state.growth) {
+        $('growthLoadStatus').textContent = '刷新失败，当前展示的是上次成功加载的数据。点击「刷新数据」重试。';
+        $('growthLoadStatus').classList.remove('hidden');
+      } else {
+        $('growthLoadStatus').textContent = '钱包与邀请信息暂时无法加载。请确认服务可用后重试。';
+        $('growthLoadStatus').classList.remove('hidden');
+      }
+      console.warn('growth data load failed', err);
+    } finally {
+      if (requestId === state.growthRequestId) {
+        state.growthLoading = false;
+        if (refresh) refresh.disabled = false;
+      }
+    }
+  }
+  async function checkRechargeReturn(requestId) {
+    const outTradeNo = state.paymentReturnOrderNo;
+    if (!outTradeNo) return;
+    const isCurrent = () => requestId === state.growthRequestId && outTradeNo === state.paymentReturnOrderNo;
+    try {
+      const result = await apiFetch('/account/api/recharge/status?outTradeNo=' + encodeURIComponent(outTradeNo));
+      if (!isCurrent()) return;
+      const order = result && result.order || {};
+      if (order.state === 'paid') {
+        clearRechargeTracking();
+        setRechargeStatus('订单支付成功。', 'success');
+      } else if (order.state === 'expired') {
+        clearRechargeTracking();
+        setRechargeStatus('该充值订单已过期，请重新创建订单。', 'error');
+      } else {
+        setRechargeStatus('订单正在等待支付确认。支付完成后点击「刷新数据」查看最新余额。');
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (err.status === 401) throw err;
+      if (err.status === 404) {
+        setRechargeStatus('当前账号下找不到该充值订单。订单号已保留，请切换到创建订单的账号后点击「刷新数据」重试。', 'error');
+      } else {
+        setRechargeStatus('暂时无法核对支付状态，请刷新钱包数据重试。', 'error');
+      }
+    }
+  }
+  async function submitRecharge(ev) {
+    ev.preventDefault();
+    if (!state.user || state.paymentCreating || rechargeDisabledReason(state.growth)) return;
+    const epoch = state.growthAccountEpoch;
+    const isCurrent = () => state.growthAccountEpoch === epoch;
+    const amount = Number($('rechargeAmount').value);
+    if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000) { setRechargeStatus('请输入 ¥0.01 至 ¥1,000,000.00 的充值金额。', 'error'); return; }
+    state.paymentCreating = true;
+    updateRechargeControls();
+    setRechargeStatus('正在创建支付订单…');
+    try {
+      const result = await apiFetch('/account/api/recharge', { amount: amount.toFixed(2), channel: Number($('rechargeChannel').value) });
+      if (!isCurrent()) return;
+      let paymentUrl;
+      try { paymentUrl = new URL(result?.paymentUrl); } catch { throw new Error('支付链接格式无效，请联系管理员'); }
+      if (paymentUrl.protocol !== 'https:' || paymentUrl.username || paymentUrl.password) throw new Error('支付链接不安全，已阻止打开');
+      if (!/^[A-Za-z0-9_-]{1,120}$/.test(result.outTradeNo || '')) throw new Error('支付订单编号无效，请联系管理员');
+      const orderNo = result.orderNo ? '，订单号 ' + result.orderNo : '';
+      rememberRechargeReturn(result.outTradeNo);
+      const link = $('rechargePaymentLink');
+      link.href = paymentUrl.href;
+      link.classList.remove('hidden');
+      setRechargeStatus(`订单已创建${orderNo}。请前往支付，完成后刷新钱包数据。`, 'success');
+    } catch (err) {
+      if (isCurrent()) setRechargeStatus('创建充值订单失败。' + (err.message || '请稍后重试'), 'error');
+    } finally {
+      if (isCurrent()) { state.paymentCreating = false; updateRechargeControls(); }
+    }
   }
 
   // ---------- 本地保存的对话密钥映射（按用户隔离） ----------
@@ -1118,23 +1455,41 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     renderOverview();
   }
 
+  function clearCurrentAccount() {
+    resetGrowthAccount();
+    state.user = null; state.usage = null; state.key = ''; state.activeKeyId = ''; state.savedTokens = {};
+    writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, '');
+    state.bill = { days: 30, model: '', offset: 0, limit: 20, total: 0, currencySymbol: '¥' };
+    state.billingRequestId++;
+    state.myLogsRequestId++;
+    state.myLogs = { days: 7, status: 'all', ip: '', model: '', limit: 20, offset: 0, total: 0 };
+    $('billTbody').innerHTML = '<tr><td colspan="8" class="muted">请登录后查看个人账单。</td></tr>';
+    $('billCost').textContent = '¥0.00';
+    $('billCostSub').textContent = '—';
+    $('logTbody').innerHTML = '<tr><td colspan="7" class="muted">请登录后查看个人调用记录。</td></tr>';
+    $('logIpGrid').innerHTML = '';
+  }
   async function refreshAccount(silent) {
+    const epoch = state.growthAccountEpoch;
     try {
       const j = await apiFetch('/account/api/me');
+      if (epoch !== state.growthAccountEpoch) return;
       const changed = state.user && state.user.id !== j.user.id;
+      if (changed) clearCurrentAccount();
       state.user = j.user; state.usage = j.usage || null;
       if (j.pricing) state.pricing = j.pricing;
       if (j.allowRegistration !== undefined) state.allowRegistration = !!j.allowRegistration;
-      if (changed) { writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, ''); state.key = ''; state.activeKeyId = ''; }
       loadSavedTokens();
       if (state.key && state.activeKeyId && !state.user.keys.some((k) => k.id === state.activeKeyId && !k.revokedAt)) {
         setChatKey('', '');
       }
     } catch (e) {
-      if (e.status !== 401 && !silent) console.warn(e);
-      state.user = null; state.usage = null; state.key = ''; state.activeKeyId = '';
-      writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, '');
-      if (e.status === 401 && e.body && e.body.allowRegistration !== undefined) state.allowRegistration = !!e.body.allowRegistration;
+      if (epoch !== state.growthAccountEpoch) return;
+      if (e.status === 401) {
+        if (state.user) clearCurrentAccount();
+        else { state.key = ''; state.activeKeyId = ''; writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, ''); }
+        if (e.body?.allowRegistration !== undefined) state.allowRegistration = !!e.body.allowRegistration;
+      } else if (!silent) console.warn(e);
     }
     state.accountLoaded = true;
     renderUserChrome();
@@ -1148,11 +1503,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
   function renderUserChrome() {
     const u = state.user;
+    if (!u && state.view === 'growth') {
+      $('growthContent').classList.add('hidden');
+      $('growthLoadStatus').textContent = '登录状态已失效。请使用右上角「登录 / 注册」重新登录后查看钱包与奖励。';
+      $('growthLoadStatus').classList.remove('hidden');
+    }
     $('userAvatar').className = 'avatar' + (u ? '' : ' guest');
     $('userAvatar').textContent = u ? u.username.slice(0, 1).toUpperCase() : '客';
     $('userMiniName').textContent = u ? u.username : '未登录';
     $('userMiniSub').textContent = u ? '已认证 · 点击查看设置' : '点击登录 / 注册';
-    $('lockBilling').hidden = !!u; $('lockKeys').hidden = !!u; $('lockSettings').hidden = !!u; if ($('lockLogs')) $('lockLogs').hidden = !!u;
+    $('lockBilling').hidden = !!u; $('lockKeys').hidden = !!u; $('lockSettings').hidden = !!u; if ($('lockLogs')) $('lockLogs').hidden = !!u; if ($('lockGrowth')) $('lockGrowth').hidden = !!u;
     const btn = $('btnTopAuth');
     if (u) {
       btn.textContent = '退出登录'; btn.classList.remove('primary');
@@ -1192,6 +1552,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     $('pageTitle').textContent = meta.title;
     $('pageSub').textContent = meta.sub;
     if (state.view === 'billing' && state.user) loadBilling(false);
+    if (state.view === 'growth' && state.user) loadGrowth(true);
     if (state.view === 'keys' && state.user) refreshAccount(true);
     if (state.view === 'overview') renderOverview();
     if (state.view === 'models') renderModelsGrid();
@@ -1255,12 +1616,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       $('ovRequestsSub').innerHTML = `<span>成功 ${fmtNum(u.ok)}</span><span>近 24h ${fmtNum(u.last24hRequests)}</span>`;
       $('ovTokens').textContent = fmtTokens(u.totalTokens);
       $('ovTokensSub').innerHTML = `<span>入 ${fmtTokens(u.promptTokens)}</span><span>出 ${fmtTokens(u.completionTokens)}</span>`;
-      $('ovCost').textContent = fmtMoney(u.cost, u.currencySymbol || curSym());
-      $('ovCostSub').innerHTML = `<span>今日 ${fmtMoney(u.todayCost, u.currencySymbol || curSym())}</span><span>24h ${fmtMoney(u.last24hCost, u.currencySymbol || curSym())}</span>`;
-      $('ovChartSub').textContent = '按自然日（北京时间）统计个人模型调用与费用';
+      $('ovCost').textContent = fmtMoney(u.netCost ?? u.cost, u.currencySymbol || curSym());
+      $('ovCostSub').innerHTML = `<span>今日 ${fmtMoney(u.todayNetCost ?? u.todayCost, u.currencySymbol || curSym())}</span><span>24h ${fmtMoney(u.last24hNetCost ?? u.last24hCost, u.currencySymbol || curSym())}</span><span>累计钱包抵扣 ${fmtMoney(u.walletOffset || 0, u.currencySymbol || curSym())}</span>`;
+      $('ovChartSub').textContent = '按自然日（北京时间）统计调用与模型费用（抵扣前）';
       $('ovChart').innerHTML = svgTrendChart(u.days || [], u.currencySymbol || curSym());
       const byModel = (u.byModel || []).slice(0, 6);
-      $('ovRankTitle').textContent = '我的常用模型';
+      $('ovRankTitle').textContent = '我的常用模型（模型费用）';
       if (byModel.length) {
         const maxC = Math.max(...byModel.map((m) => Number(m.cost) || 0), 1e-6);
         $('ovRank').innerHTML = byModel.map((m) => `<div style="margin-bottom:13px;">
@@ -1278,7 +1639,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       $('ovTokensSub').innerHTML = '<span>支持输入 / 输出分项统计</span>';
       $('ovCost').textContent = fmtMoney(0) ;
       $('ovCostSub').innerHTML = `<span>当前默认费率：入 ${fmtRate(state.pricing.defaultInput)}/M · 出 ${fmtRate(state.pricing.defaultOutput)}/M</span>`;
-      $('ovChartSub').textContent = '登录后展示个人近 14 天每日调用与费用曲线';
+      $('ovChartSub').textContent = '登录后展示近 14 天每日调用与模型费用';
       const demo = Array.from({ length: 14 }, (_, i) => ({ date: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10), requests: 0, cost: 0 }));
       $('ovChart').innerHTML = svgTrendChart(demo, curSym());
       $('ovRankTitle').textContent = '热门在线模型';
@@ -1359,17 +1720,21 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   // ---------- 费用账单 ----------
   async function loadBilling(keepPage) {
     if (!state.user) return;
+    const userId = state.user.id;
+    const requestId = ++state.billingRequestId;
+    const accountEpoch = state.growthAccountEpoch;
     if (!keepPage) state.bill.offset = 0;
     const b = state.bill;
     try {
       const q = new URLSearchParams({ days: String(b.days), model: b.model, limit: String(b.limit), offset: String(b.offset) });
       const j = await apiFetch('/account/api/billing?' + q.toString());
+      if (state.user?.id !== userId || state.billingRequestId !== requestId || state.growthAccountEpoch !== accountEpoch) return;
       b.total = j.total || 0;
       b.currencySymbol = currencySymFromCode(j.currency);
       const s = j.summary || { count: 0, ok: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
       const cs = currencySymFromCode(j.currency);
-      $('billCost').textContent = fmtMoney(s.cost, cs);
-      $('billCostSub').textContent = `区间总 Token：${fmtNum(s.totalTokens)} · 币种 ${j.currency}`;
+      $('billCost').textContent = fmtMoney(s.netCost ?? s.cost, cs);
+      $('billCostSub').textContent = `模型费用 ${fmtMoney(s.cost, cs)} · 钱包抵扣 ${fmtMoney(s.walletOffset, cs)}`;
       $('billCount').textContent = fmtNum(s.count);
       $('billCountSub').textContent = `成功 ${s.ok} · 失败 ${Math.max(0, s.count - s.ok)}`;
       $('billInTokens').textContent = fmtTokens(s.promptTokens);
@@ -1384,15 +1749,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
         const ok = r.status >= 200 && r.status < 300;
         const rate = r.rates || { input: 0, output: 0 };
         const alt = r.requestedModel && r.requestedModel !== r.model ? `<div class="small muted" style="font-size:11px;">请求：${esc(r.requestedModel)}</div>` : '';
+        const modelCost = Number(r.cost) || 0;
+        const walletOffset = Math.min(modelCost, Math.max(0, Number(r.walletOffset) || 0));
+        const payable = Math.max(0, modelCost - walletOffset);
         return `<tr>
           <td class="tnum mono" style="font-size:11.8px;white-space:nowrap;">${fmtDate(r.ts, true)}</td>
           <td><div class="mono" style="font-weight:600;">${esc(r.model || '-')}</div>${alt}</td>
           <td class="tnum"><span style="color:#93c5fd;">${fmtNum(tin)}</span> / <span style="color:#86efac;">${fmtNum(tout)}</span> / <b>${fmtNum(ttot)}</b></td>
           <td class="small muted tnum">${fmtRate(rate.input)} / ${fmtRate(rate.output)}${rate.perCall ? `<div style="font-size:11px;">按次 +${fmtRate(rate.perCall)}</div>` : ''}</td>
           <td><span class="pill ${ok ? 'green' : 'red'}">${ok ? '成功' : '失败'} ${r.status || ''}</span></td>
-          <td class="tnum mono" style="text-align:right;font-weight:700;color:${ok && r.cost > 0 ? '#e2e8f0' : 'var(--muted)'};">${fmtMoney(r.cost, rowCs)}</td>
+          <td class="tnum mono" style="text-align:right;">${fmtMoney(modelCost, rowCs)}</td>
+          <td class="tnum mono" style="text-align:right;color:${walletOffset > 0 ? '#6ee7b7' : 'var(--muted)'};">${walletOffset > 0 ? '−' + fmtMoney(walletOffset, rowCs) : fmtMoney(0, rowCs)}</td>
+          <td class="tnum mono" style="text-align:right;font-weight:700;color:${payable > 0 ? '#e2e8f0' : 'var(--muted)'};">${fmtMoney(payable, rowCs)}</td>
         </tr>`;
-      }).join('') : `<tr><td colspan="6" style="text-align:center;padding:36px;color:var(--muted);">当前筛选条件下暂无账单明细</td></tr>`;
+      }).join('') : `<tr><td colspan="8" style="text-align:center;padding:36px;color:var(--muted);">当前筛选条件下暂无账单明细</td></tr>`;
 
       const pages = Math.max(1, Math.ceil(b.total / b.limit));
       const curPage = Math.floor(b.offset / b.limit) + 1;
@@ -1401,6 +1771,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       $('billPrev').disabled = b.offset <= 0;
       $('billNext').disabled = b.offset + b.limit >= b.total;
     } catch (e) {
+      if (state.user?.id !== userId || state.billingRequestId !== requestId || state.growthAccountEpoch !== accountEpoch) return;
       if (e.status === 401) { openAuthModal('login'); return; }
       toast(e.message || '加载账单失败');
     }
@@ -1408,10 +1779,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   function currencySymFromCode(c) { return String(c || '').toUpperCase() === 'USD' ? '$' : '¥'; }
 
   async function exportBillingCsv() {
+    if (!state.user) { openAuthModal('login'); return; }
+    const userId = state.user.id;
+    const accountEpoch = state.growthAccountEpoch;
     try {
       const q = new URLSearchParams({ days: String(state.bill.days), model: state.bill.model, format: 'csv' });
       const resp = await fetch('/account/api/billing?' + q.toString(), { credentials: 'same-origin' });
       if (!resp.ok) throw new Error('导出失败（HTTP ' + resp.status + '）');
+      if (state.user?.id !== userId || state.growthAccountEpoch !== accountEpoch) return;
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1515,15 +1890,94 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     authReturnFocus = null;
   }
   function setAuthMode(mode) {
-    state.authMode = mode;
     if (!state.allowRegistration && mode === 'register') mode = 'login';
+    state.authMode = mode;
     document.querySelectorAll('#authModal [data-auth-tab]').forEach((el) => el.classList.toggle('active', el.dataset.authTab === mode));
     $('loginForm').classList.toggle('hidden', mode !== 'login');
     $('registerForm').classList.toggle('hidden', mode !== 'register');
     $('regDonePane').classList.add('hidden');
     $('authTabs').classList.remove('hidden');
     $('authMsg').innerHTML = ''; $('regMsg').innerHTML = '';
+    const inviteNotice = $('regInviteNotice');
+    inviteNotice.classList.toggle('hidden', !state.inviteCode);
+    inviteNotice.textContent = state.inviteCode ? `已识别邀请代码 ${state.inviteCode}，注册时将一并提交。` : '';
     setTimeout(() => { const el = mode === 'login' ? $('loginUser') : $('regUser'); try { el.focus(); } catch {} }, 30);
+  }
+  function setRegisterVerifyStatus(message, kind) {
+    const el = $('regVerifyStatus');
+    el.textContent = message || '';
+    el.className = 'verify-status' + (kind ? ' ' + kind : '');
+  }
+  function updateEmailCooldownButton() {
+    const btn = $('btnSendEmailCode');
+    if (state.verificationBusy === 'send') { btn.disabled = true; btn.textContent = '发送中…'; return; }
+    const seconds = Math.ceil((state.emailCooldownUntil - Date.now()) / 1000);
+    if (seconds > 0) {
+      btn.disabled = true;
+      btn.textContent = `重新发送（${seconds}s）`;
+    } else {
+      btn.disabled = !!state.verificationBusy;
+      btn.textContent = state.sentEmail === $('regEmail').value.trim().toLowerCase() ? '重新发送验证码' : '发送验证码';
+      if (state.emailCooldownTimer) { clearInterval(state.emailCooldownTimer); state.emailCooldownTimer = null; }
+    }
+  }
+  function startEmailCooldown(seconds) {
+    state.emailCooldownUntil = Date.now() + seconds * 1000;
+    if (!state.emailCooldownTimer) state.emailCooldownTimer = setInterval(updateEmailCooldownButton, 1000);
+  }
+  function setEmailBusy(action) {
+    state.verificationBusy = action;
+    const btn = $('btnConfirmEmailCode');
+    btn.disabled = !!action;
+    btn.textContent = action === 'confirm' ? '验证中…' : '验证邮箱';
+    updateEmailCooldownButton();
+  }
+  async function sendRegistrationEmailCode() {
+    const emailEl = $('regEmail');
+    const email = emailEl.value.trim().toLowerCase();
+    if (!emailEl.checkValidity()) { emailEl.reportValidity(); return; }
+    if (state.verificationBusy || Date.now() < state.emailCooldownUntil) return;
+    setEmailBusy('send');
+    setRegisterVerifyStatus('正在发送验证码…');
+    try {
+      const username = $('regUser').value.trim();
+      const result = await apiFetch('/account/api/verification/email/send', { email, ...(username ? { username } : {}) });
+      state.verifiedEmail = '';
+      state.sentEmail = email;
+      const retrySeconds = Math.min(300, Math.max(15, Number(result && result.retryAfterSeconds) || 60));
+      startEmailCooldown(retrySeconds);
+      if (emailEl.value.trim().toLowerCase() === email) {
+        $('regEmailCode').value = '';
+        setRegisterVerifyStatus('验证码已发送，请检查收件箱和垃圾邮件。验证码 10 分钟内有效。', 'success');
+        if (state.authMode === 'register' && !$('authModal').classList.contains('hidden')) $('regEmailCode').focus();
+      } else {
+        setRegisterVerifyStatus('验证码已发往之前填写的邮箱。请在倒计时结束后为当前地址发送验证码。');
+      }
+    } catch (err) {
+      if (err.status === 429) startEmailCooldown(Math.max(1, Math.min(300, err.retryAfter || 60)));
+      setRegisterVerifyStatus('发送失败。' + (err.message || '请稍后重试'), 'error');
+    } finally { setEmailBusy(false); }
+  }
+  async function confirmRegistrationEmailCode() {
+    const email = $('regEmail').value.trim().toLowerCase();
+    const code = $('regEmailCode').value.trim();
+    if (state.verificationBusy) return;
+    if (!$('regEmail').checkValidity()) { $('regEmail').reportValidity(); return; }
+    if (!/^\d{6}$/.test(code)) { setRegisterVerifyStatus('请输入 6 位数字验证码。', 'error'); $('regEmailCode').focus(); return; }
+    setEmailBusy('confirm');
+    try {
+      const result = await apiFetch('/account/api/verification/email/confirm', { email, code });
+      if (!result?.ok) throw new Error(result?.message || '验证码无效或已过期');
+      if ($('regEmail').value.trim().toLowerCase() !== email) return;
+      state.verifiedEmail = email;
+      setRegisterVerifyStatus('邮箱验证通过，可以继续提交注册申请。', 'success');
+      if (state.authMode === 'register' && !$('authModal').classList.contains('hidden') && !$('regPass').value) $('regPass').focus();
+    } catch (err) {
+      if ($('regEmail').value.trim().toLowerCase() === email) {
+        state.verifiedEmail = '';
+        setRegisterVerifyStatus('验证失败。' + (err.message || '验证码无效或已过期'), 'error');
+      }
+    } finally { setEmailBusy(false); }
   }
   async function doLogin() {
     const username = $('loginUser').value.trim(), password = $('loginPass').value;
@@ -1531,6 +1985,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     const btn = $('btnLoginSubmit'); btn.disabled = true; btn.textContent = '登录中…';
     try {
       const j = await apiFetch('/account/api/login', { username, password });
+      if (state.user && state.user.id !== j.user.id) clearCurrentAccount();
       state.user = j.user; state.usage = j.usage || null; if (j.pricing) state.pricing = j.pricing;
       loadSavedTokens();
       const firstId = Object.keys(state.savedTokens)[0];
@@ -1557,16 +2012,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
   async function doRegister() {
     const username = $('regUser').value.trim(), p1 = $('regPass').value, p2 = $('regPass2').value;
+    const email = $('regEmail').value.trim().toLowerCase();
     $('regMsg').innerHTML = '';
+    if (state.verificationBusy) return;
+    if (state.verifiedEmail && state.verifiedEmail !== email) { $('regMsg').innerHTML = '<div class="form-err">请先验证当前邮箱地址。</div>'; $('regEmailCode').focus(); return; }
     if (p1 !== p2) { $('regMsg').innerHTML = `<div class="form-err">两次输入的密码不一致</div>`; return; }
     const btn = $('btnRegSubmit'); btn.disabled = true; btn.textContent = '提交中…';
     try {
-      await apiFetch('/account/api/register', { username, password: p1 });
+      await apiFetch('/account/api/register', { username, password: p1, email, inviteCode: state.inviteCode, deviceId: state.deviceId });
       $('loginForm').classList.add('hidden'); $('registerForm').classList.add('hidden');
       $('authTabs').classList.add('hidden');
       $('regDonePane').classList.remove('hidden');
       $('pendingUserName').textContent = username;
-      $('regUser').value = ''; $('regPass').value = ''; $('regPass2').value = '';
+      $('regUser').value = ''; $('regEmail').value = ''; $('regEmailCode').value = ''; $('regPass').value = ''; $('regPass2').value = '';
+      state.verifiedEmail = ''; state.sentEmail = ''; state.emailCooldownUntil = 0;
+      updateEmailCooldownButton();
+      setRegisterVerifyStatus('请先发送验证码并完成邮箱验证。');
+      $('btnBackToLogin').focus();
     } catch (e) {
       $('regMsg').innerHTML = `<div class="form-err">${esc(e.message || '注册申请失败')}</div>`;
     } finally {
@@ -1575,8 +2037,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
   async function doLogout() {
     try { await apiFetch('/account/api/logout', {}); } catch {}
-    state.user = null; state.usage = null; state.key = ''; state.activeKeyId = ''; state.savedTokens = {};
-    writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, '');
+    clearCurrentAccount();
     closeAuthModal();
     renderUserChrome(); renderOverview(); renderChatKeyUi();
     navigate('overview');
@@ -1586,11 +2047,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   // ---------- 我的调用记录与 IP ----------
   async function loadMyLogs(keepPage) {
     if (!state.user) return;
+    const userId = state.user.id;
+    const requestId = ++state.myLogsRequestId;
+    const accountEpoch = state.growthAccountEpoch;
     const m = state.myLogs;
     if (!keepPage) m.offset = 0;
     try {
       const q = new URLSearchParams({ days: String(m.days), status: m.status, ip: m.ip, model: m.model, limit: String(m.limit), offset: String(m.offset) });
       const j = await apiFetch('/account/api/calls?' + q.toString());
+      if (state.user?.id !== userId || state.myLogsRequestId !== requestId || state.growthAccountEpoch !== accountEpoch) return;
       m.total = j.total || 0;
       $('logCurrentIp').textContent = j.currentIp || '—';
       const s = j.summary || {};
@@ -1639,7 +2104,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       $('logPageNum').textContent = `${Math.floor(m.offset / m.limit) + 1} / ${pages}`;
       $('logPrev').disabled = m.offset <= 0;
       $('logNext').disabled = m.offset + m.limit >= m.total;
-    } catch (e) { toast(e.message || '加载调用记录失败'); }
+    } catch (e) { if (state.user?.id === userId && state.myLogsRequestId === requestId && state.growthAccountEpoch === accountEpoch) toast(e.message || '加载调用记录失败'); }
   }
 
   // ---------- Codex / 本地智能体页面 ----------
@@ -2133,10 +2598,27 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     $('userMini').addEventListener('click', () => state.user ? navigate('settings') : openAuthModal('login'));
     $('btnTopDocs').addEventListener('click', () => navigate('docs'));
     $('btnTopAuth').addEventListener('click', () => state.user ? doLogout() : openAuthModal('login'));
+    $('btnGrowthRefresh').addEventListener('click', () => loadGrowth(true));
+    $('rechargeForm').addEventListener('submit', submitRecharge);
+    $('btnCopyInvite').addEventListener('click', () => {
+      const link = $('growthInviteLink').textContent;
+      if (link && link.startsWith('http')) copyText(link, '邀请链接已复制');
+    });
     $('btnAuthClose').addEventListener('click', closeAuthModal);
     $('authModal').addEventListener('click', (e) => { if (e.target === $('authModal')) closeAuthModal(); });
     $('loginForm').addEventListener('submit', (e) => { e.preventDefault(); doLogin(); });
     $('registerForm').addEventListener('submit', (e) => { e.preventDefault(); doRegister(); });
+    $('btnSendEmailCode').addEventListener('click', sendRegistrationEmailCode);
+    $('btnConfirmEmailCode').addEventListener('click', confirmRegistrationEmailCode);
+    $('regEmail').addEventListener('input', () => {
+      const email = $('regEmail').value.trim().toLowerCase();
+      if (email !== state.sentEmail && email !== state.verifiedEmail) {
+        state.verifiedEmail = '';
+        $('regEmailCode').value = '';
+        setRegisterVerifyStatus('请为当前邮箱地址发送验证码。');
+      }
+      updateEmailCooldownButton();
+    });
     $('btnBackToLogin').addEventListener('click', () => setAuthMode('login'));
     $('btnCloseAuthDone').addEventListener('click', closeAuthModal);
 
@@ -2214,10 +2696,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
 
   async function init() {
+    const query = new URLSearchParams(location.search);
+    const inviteCode = String(query.get('ref') || query.get('invite') || '').trim();
+    state.inviteCode = /^[a-f0-9]{10}$/i.test(inviteCode) ? inviteCode.toUpperCase() : '';
+    const paymentRef = String(query.get('pay') || '').trim();
+    state.paymentReturnOrderNo = /^[A-Za-z0-9_-]{1,120}$/.test(paymentRef) ? paymentRef : '';
+    state.deviceId = getDeviceId();
     state.model = readStore(STORE_MODEL) || 'auto';
     state.key = readStore(STORE_KEY) || '';
     state.activeKeyId = readStore(STORE_KEY_ID) || '';
     let initialView = location.hash ? location.hash.replace('#', '') : '';
+    if (state.paymentReturnOrderNo) initialView = 'growth';
     if (!VIEWS[initialView]) {
       const p = location.pathname.replace(/\/+$/, '') || '/';
       if (p === '/chat') initialView = 'chat';
