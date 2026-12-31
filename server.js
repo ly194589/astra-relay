@@ -3457,7 +3457,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Host.UI.RawUI.WindowTitle = "ASTRA Relay - Codex 安装配置"
 
-if (($BaseUrl -eq '__ASTRA_BASE_URL__') -or [string]::IsNullOrWhiteSpace($BaseUrl)) { $BaseUrl = "https://sub2api-nsrm.go.altare.global/v1" }
+if (($BaseUrl -eq '__ASTRA_BASE_URL__') -or [string]::IsNullOrWhiteSpace($BaseUrl)) { $BaseUrl = "https://momy.us.ci/v1" }
 $BaseUrl = $BaseUrl.TrimEnd('/')
 if ($ApiKey -eq '__ASTRA_API_KEY__') { $ApiKey = Read-Host "请粘贴你的 ASTRA API 密钥 (sk-astra-...)" }
 if ([string]::IsNullOrWhiteSpace($ApiKey)) { Write-Host "错误：API 密钥不能为空" -ForegroundColor Red; exit 1 }
@@ -3580,7 +3580,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$BASE_URL" == "__ASTRA_BASE_URL__" || -z "$BASE_URL" ]]; then BASE_URL="https://sub2api-nsrm.go.altare.global/v1"; fi
+if [[ "$BASE_URL" == "__ASTRA_BASE_URL__" || -z "$BASE_URL" ]]; then BASE_URL="https://momy.us.ci/v1"; fi
 BASE_URL=$(echo "$BASE_URL" | sed "s:/*$::")
 if [[ "$API_KEY" == "__ASTRA_API_KEY__" || -z "$API_KEY" ]]; then
   read -r -s -p "请粘贴你的 ASTRA API 密钥 (sk-astra-...): " API_KEY; echo ""
@@ -3769,13 +3769,19 @@ function handleToolDownload(req, res, u) {
   };
   const f = files[name];
   if (!f) { sendJson(res, 404, { error: { message: 'Not found' } }); return; }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const host = /^[a-zA-Z0-9.:[\]-]+$/.test(rawHost) ? rawHost : '';
+  let proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto !== 'http' && proto !== 'https') proto = (host.startsWith('127.') || host.startsWith('localhost')) ? 'http' : 'https';
+  const baseUrl = (host ? `${proto}://${host}` : 'https://momy.us.ci') + '/v1';
+  const body = f.body.split('__ASTRA_BASE_URL__').join(baseUrl);
   res.writeHead(200, {
     'content-type': f.type,
     'cache-control': 'no-store',
     'access-control-allow-origin': '*',
     'x-content-type-options': 'nosniff',
   });
-  res.end(f.body);
+  res.end(body);
 }
 
 backfillRecentCallsFromLog();

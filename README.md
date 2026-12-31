@@ -2,6 +2,13 @@
 
 极简 OpenAI 兼容多源中转 + 管理后台（单文件 Node 服务，无第三方依赖），给 Altare 等 Docker 应用托管用。
 
+## 服务地址
+
+- 主域名（自定义绑定）：`https://momy.us.ci`
+- OpenAI 兼容接口 Base URL：`https://momy.us.ci/v1`
+- 管理后台：`https://momy.us.ci/admin`
+- 平台原始域名（备用，仍可用）：`https://sub2api-nsrm.go.altare.global`
+
 ## 功能
 
 - OpenAI 兼容接口：`GET /v1/models`、`POST /v1/chat/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/completions`（非流式和 SSE 流式都支持）
