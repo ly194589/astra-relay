@@ -172,6 +172,58 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 .mc-price .val { font-weight: 700; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .mc-actions { display: flex; gap: 8px; margin-top: auto; }
 
+/* 模型广场：按厂商分类 + 大图 / 详情双视图 */
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: rgba(2,6,23,.55); border: 1px solid var(--line); }
+.seg-btn { border: 0; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 600; transition: background .15s, color .15s; white-space: nowrap; }
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active { color: #fff; background: linear-gradient(135deg, rgba(124,108,255,.34), rgba(34,211,238,.18)); box-shadow: inset 0 0 0 1px rgba(124,108,255,.42); }
+.model-groups { margin-top: 18px; display: flex; flex-direction: column; gap: 26px; }
+.vendor-group { min-width: 0; }
+.vendor-head { display: flex; align-items: center; gap: 11px; margin-bottom: 12px; }
+.vendor-head .vendor-logo { width: 34px; height: 34px; font-size: 15px; border-radius: 10px; }
+.vendor-head-text { min-width: 0; }
+.vendor-name { font-weight: 800; font-size: 15px; letter-spacing: .01em; line-height: 1.3; }
+.vendor-sub { font-size: 11.5px; color: var(--dim); margin-top: 1px; }
+.vendor-head .pill { margin-left: auto; }
+.vendor-group .model-grid { margin-top: 0; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
+.vendor-logo, .mc-logo { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: #fff; font-weight: 800; letter-spacing: -.02em; text-shadow: 0 1px 6px rgba(0,0,0,.35); }
+.mc-logo { width: 42px; height: 42px; border-radius: 12px; font-size: 18px; }
+.mc-logo.sm { width: 32px; height: 32px; border-radius: 9px; font-size: 14px; }
+.mc-logo.lg { width: 56px; height: 56px; border-radius: 16px; font-size: 24px; }
+.mc-hero { display: flex; align-items: center; gap: 11px; }
+.mc-hero-text { min-width: 0; flex: 1; }
+.mc-vendor { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
+.mc-hero > .pill { align-self: flex-start; }
+.model-detail-list { display: flex; flex-direction: column; gap: 10px; }
+.model-detail-row { padding: 14px 16px; display: grid; grid-template-columns: minmax(230px, 1.6fr) repeat(3, minmax(105px, .7fr)) minmax(180px, auto); gap: 12px 16px; align-items: center; transition: border-color .18s, transform .18s; }
+.model-detail-row:hover { border-color: rgba(124,108,255,.38); transform: translateY(-1px); }
+.md-model { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.md-model-text { min-width: 0; }
+.md-model .mc-name { font-size: 13.5px; }
+.md-desc { color: var(--muted); font-size: 12px; margin-top: 3px; line-height: 1.5; }
+.md-rate .lbl { color: var(--dim); font-size: 11px; }
+.md-rate .val { font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.md-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.model-detail-modal { max-width: 560px; }
+.mdm-head { display: flex; align-items: center; gap: 14px; padding-right: 26px; }
+.mdm-title { font-size: 18px; font-weight: 800; font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; line-height: 1.35; }
+.mdm-sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.mdm-desc { color: var(--muted); font-size: 13px; margin: 14px 0 0; line-height: 1.65; }
+.mdm-grid { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mdm-cell { background: rgba(2,6,23,.48); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; min-width: 0; }
+.mdm-cell .lbl { color: var(--dim); font-size: 11px; }
+.mdm-cell .val { font-weight: 700; font-size: 13.5px; margin-top: 2px; font-variant-numeric: tabular-nums; word-break: break-word; }
+.mdm-cell .val.mono { font-size: 11.5px; font-weight: 600; }
+@media (max-width: 820px) {
+  .model-detail-row { grid-template-columns: 1fr 1fr; }
+  .model-detail-row .md-model { grid-column: 1 / -1; }
+  .model-detail-row .md-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 480px) {
+  .vendor-head .pill { display: none; }
+  .mdm-grid { grid-template-columns: 1fr; }
+}
+
 /* 对话 */
 .chat-shell { display: flex; flex-direction: column; height: calc(100vh - 66px - 56px); min-height: 520px; overflow: hidden; }
 .chat-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -558,16 +610,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
       <!-- 模型广场 -->
       <section class="view" id="view-models">
-        <div class="flex between wrap">
-          <div style="min-width:240px;flex:1;max-width:440px;">
-            <input class="input" id="modelSearch" type="search" placeholder="搜索模型名称、标签或描述…">
+        <div class="flex between wrap" style="gap:12px;align-items:center;">
+          <div style="min-width:220px;flex:1;max-width:440px;">
+            <input class="input" id="modelSearch" type="search" placeholder="搜索模型名称、厂商、标签或描述…">
           </div>
-          <div class="flex small muted">
+          <div class="flex small muted" style="gap:10px;align-items:center;flex-wrap:wrap;">
             <span id="modelCountLabel">—</span>
             <span class="pill gray" id="currencyBadge">币种 CNY</span>
+            <div class="seg" role="group" aria-label="模型显示方式">
+              <button class="seg-btn active" type="button" data-model-mode="grid" aria-pressed="true">大图</button>
+              <button class="seg-btn" type="button" data-model-mode="detail" aria-pressed="false">详情</button>
+            </div>
           </div>
         </div>
-        <div class="model-grid" id="modelGrid"></div>
+        <div class="model-groups" id="modelGrid"></div>
       </section>
 
       <!-- 钱包与邀请 -->
@@ -1043,6 +1099,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   </div>
 </div>
 
+<!-- 模型详情弹窗 -->
+<div class="modal-mask hidden" id="modelDetailModal">
+  <div class="modal model-detail-modal" role="dialog" aria-modal="true" aria-labelledby="modelDetailTitle">
+    <button class="modal-close" type="button" id="btnModelDetailClose" aria-label="关闭">×</button>
+    <div id="modelDetailBody"></div>
+  </div>
+</div>
+
 <div id="toast" role="status"></div>
 <script>
 (function () {
@@ -1069,6 +1133,25 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     'moonshotai/kimi-k3.2-flash': { desc: 'Kimi 高速轻量版本', tag: '快速' }
   };
   const FALLBACK_MODELS = Object.keys(MODEL_INFO);
+  const VENDOR_OTHER = { key: 'other', name: '其他厂商', short: '·', color: '#64748b' };
+  const VENDOR_RULES = [
+    { key: 'astra', name: 'Astra 智能路由', short: 'A', color: '#7c6cff', test: (id) => id === 'auto' },
+    { key: 'openai', name: 'OpenAI', short: 'O', color: '#10a37f', test: (id) => /^gpt-/i.test(id) },
+    { key: 'deepseek', name: 'DeepSeek 深度求索', short: 'D', color: '#4d6bfe', test: (id) => /deepseek/i.test(id) },
+    { key: 'qwen', name: '阿里云 · 通义千问', short: 'Q', color: '#615ced', test: (id) => /(^|\/)qwen/i.test(id) || /qwen/i.test(id) },
+    { key: 'moonshot', name: '月之暗面 Moonshot AI', short: 'K', color: '#b79cff', test: (id) => /(moonshot|kimi)/i.test(id) },
+    { key: 'zhipu', name: '智谱 AI', short: 'Z', color: '#3b82f6', test: (id) => /(zhipu|glm)/i.test(id) },
+    { key: 'minimax', name: 'MiniMax', short: 'M', color: '#fb7185', test: (id) => /minimax/i.test(id) },
+    { key: 'stepfun', name: '阶跃星辰 StepFun', short: 'S', color: '#22d3ee', test: (id) => /(stepfun|step-)/i.test(id) },
+    { key: 'nvidia', name: 'NVIDIA', short: 'N', color: '#76b900', test: (id) => /(nvidia|nemotron)/i.test(id) },
+    { key: 'sensenova', name: '商汤科技 SenseNova', short: '商', color: '#f472b6', test: (id) => /sensenova/i.test(id) },
+    { key: 'stealth', name: '匿名实验模型', short: '?', color: '#94a3b8', test: (id) => /^stealth\//i.test(id) },
+  ];
+  const VENDOR_ORDER = VENDOR_RULES.map((v) => v.key).concat([VENDOR_OTHER.key]);
+  function vendorFor(id) {
+    const key = String(id || '');
+    return VENDOR_RULES.find((v) => v.test(key)) || VENDOR_OTHER;
+  }
   const STORE_KEY = 'astra_relay_key';
   const STORE_KEY_ID = 'astra_relay_key_id';
   const STORE_MODEL = 'astra_relay_model';
@@ -1103,6 +1186,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     agentShowKey: false,
     agentScripts: {},
     model: 'auto',
+    modelView: 'grid',
     key: '',
     activeKeyId: '',
     savedTokens: {},
@@ -1680,30 +1764,98 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     sel.innerHTML = '<option value="">全部模型</option>' + all.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
     if (all.includes(cur)) sel.value = cur; else { state.bill.model = ''; sel.value = ''; }
   }
+  function modelLogo(v, cls) {
+    return `<span class="${cls || 'mc-logo'}" style="background:linear-gradient(135deg, ${v.color}, rgba(15,23,42,.88));border:1px solid ${v.color};" aria-hidden="true">${esc(v.short)}</span>`;
+  }
+  function rateText(v, free) { return free ? '<span style="color:var(--green)">免费</span>' : curSym() + fmtRate(v); }
+  function setModelView(mode, persist) {
+    state.modelView = mode === 'detail' ? 'detail' : 'grid';
+    if (persist) writeStore('astra_relay_models_view', state.modelView);
+    document.querySelectorAll('[data-model-mode]').forEach((b) => {
+      const on = b.dataset.modelMode === state.modelView;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    renderModelsGrid();
+  }
+  let modelDetailReturnFocus = null;
+  function closeModelDetail() {
+    const mask = $('modelDetailModal');
+    if (!mask || mask.classList.contains('hidden')) return;
+    mask.classList.add('hidden');
+    if (modelDetailReturnFocus && modelDetailReturnFocus.isConnected) modelDetailReturnFocus.focus();
+    modelDetailReturnFocus = null;
+  }
+  function openModelDetail(id) {
+    if (!state.models.includes(id) && !MODEL_INFO[id]) return;
+    const info = infoFor(id), v = vendorFor(id), p = modelPrice(id), free = p.input === 0 && p.output === 0 && !p.perCall;
+    modelDetailReturnFocus = document.activeElement;
+    $('modelDetailBody').innerHTML = `
+      <div class="mdm-head">
+        ${modelLogo(v, 'mc-logo lg')}
+        <div style="min-width:0;">
+          <div class="mdm-title" id="modelDetailTitle">${esc(id)}</div>
+          <div class="mdm-sub">${esc(v.name)} · <span class="pill ${id === 'auto' ? 'purple' : 'blue'}" style="vertical-align:1px;">${esc(info.tag)}</span></div>
+        </div>
+      </div>
+      <p class="mdm-desc">${esc(info.desc)}</p>
+      <div class="mdm-grid">
+        <div class="mdm-cell"><div class="lbl">输入单价 / 百万 Token</div><div class="val">${free ? '<span style="color:var(--green)">免费</span>' : curSym() + fmtRate(p.input)}</div></div>
+        <div class="mdm-cell"><div class="lbl">输出单价 / 百万 Token</div><div class="val">${free ? '<span style="color:var(--green)">免费</span>' : curSym() + fmtRate(p.output)}</div></div>
+        <div class="mdm-cell"><div class="lbl">按次附加费</div><div class="val">${p.perCall ? curSym() + fmtRate(p.perCall) : '无'}</div></div>
+        <div class="mdm-cell"><div class="lbl">费率类型</div><div class="val">${p.custom ? '专属费率' : '默认费率'}</div></div>
+        <div class="mdm-cell"><div class="lbl">所属厂商</div><div class="val">${esc(v.name)}</div></div>
+        <div class="mdm-cell"><div class="lbl">模型标签</div><div class="val">${esc(info.tag)}</div></div>
+        <div class="mdm-cell" style="grid-column:1 / -1;"><div class="lbl">完整模型 ID</div><div class="val mono">${esc(id)}</div></div>
+      </div>
+      <div class="banner-tip" style="margin-top:14px;">按实际命中模型与 Token 用量计费；拉取模型列表与失败请求不收取费用。</div>
+      <div class="flex" style="gap:8px;margin-top:16px;justify-content:flex-end;flex-wrap:wrap;">
+        <button class="btn" type="button" data-copy-model="${esc(id)}">复制模型 ID</button>
+        <button class="btn primary" type="button" data-try-model="${esc(id)}">在线试用</button>
+      </div>`;
+    $('modelDetailModal').classList.remove('hidden');
+    setTimeout(() => $('btnModelDetailClose').focus(), 40);
+  }
   function renderModelsGrid() {
     const q = ($('modelSearch').value || '').trim().toLowerCase();
-    const items = state.models.map((id) => ({ id, info: infoFor(id), price: modelPrice(id) })).filter((x) => {
+    const items = state.models.map((id) => ({ id, info: infoFor(id), price: modelPrice(id), vendor: vendorFor(id) })).filter((x) => {
       if (!q) return true;
-      return (x.id + ' ' + x.info.tag + ' ' + x.info.desc).toLowerCase().includes(q);
+      return (x.id + ' ' + x.vendor.name + ' ' + x.info.tag + ' ' + x.info.desc).toLowerCase().includes(q);
     });
-    $('modelCountLabel').textContent = `共 ${state.models.length} 个模型 · 显示 ${items.length} 个`;
+    const groups = new Map();
+    for (const x of items) {
+      if (!groups.has(x.vendor.key)) groups.set(x.vendor.key, { vendor: x.vendor, items: [] });
+      groups.get(x.vendor.key).items.push(x);
+    }
+    const ordered = [...groups.values()].sort((a, b) => VENDOR_ORDER.indexOf(a.vendor.key) - VENDOR_ORDER.indexOf(b.vendor.key));
+    $('modelCountLabel').textContent = state.models.length
+      ? `共 ${state.models.length} 个模型 · ${ordered.length} 个厂商 · 显示 ${items.length} 个`
+      : '暂无可用模型';
+    document.querySelectorAll('[data-model-mode]').forEach((b) => {
+      const on = b.dataset.modelMode === state.modelView;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
     if (!items.length) {
       const emptyMsg = state.models.length ? '没有匹配的模型' : '当前没有可用模型。管理员添加并启用模型与上游源后，这里会显示模型费率。';
-      $('modelGrid').innerHTML = `<div class="card card-pad" style="grid-column:1/-1;text-align:center;color:var(--muted);">${emptyMsg}</div>`;
-      $('modelCountLabel').textContent = '暂无可用模型';
+      $('modelGrid').innerHTML = `<div class="card card-pad" style="text-align:center;color:var(--muted);">${emptyMsg}</div>`;
       return;
     }
-    $('modelGrid').innerHTML = items.map((x) => {
+    const renderGridCard = (x) => {
       const p = x.price, free = p.input === 0 && p.output === 0 && !p.perCall;
       return `<div class="card model-card">
-        <div class="mc-top">
-          <div class="mc-name">${esc(x.id)}</div>
+        <div class="mc-hero">
+          ${modelLogo(x.vendor)}
+          <div class="mc-hero-text">
+            <div class="mc-name">${esc(x.id)}</div>
+            <div class="mc-vendor">${esc(x.vendor.name)}</div>
+          </div>
           <span class="pill ${x.id === 'auto' ? 'purple' : 'blue'}">${esc(x.info.tag)}</span>
         </div>
         <div class="mc-desc">${esc(x.info.desc)}</div>
         <div class="mc-price">
-          <div><div class="lbl">输入单价 / 百万 Token</div><div class="val">${free ? '<span style="color:var(--green)">免费</span>' : `${curSym()}${fmtRate(p.input)}`}</div></div>
-          <div><div class="lbl">输出单价 / 百万 Token</div><div class="val">${free ? '<span style="color:var(--green)">免费</span>' : `${curSym()}${fmtRate(p.output)}`}</div></div>
+          <div><div class="lbl">输入单价 / 百万 Token</div><div class="val">${rateText(p.input, free)}</div></div>
+          <div><div class="lbl">输出单价 / 百万 Token</div><div class="val">${rateText(p.output, free)}</div></div>
           <div style="grid-column:1 / -1;border-top:1px dashed rgba(148,163,184,.12);padding-top:6px;display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
             <span>${p.perCall ? `按次附加费：${curSym()}${fmtRate(p.perCall)}` : '无按次附加费'}</span>
             <span>${p.custom ? '专属费率' : '默认费率'}</span>
@@ -1711,10 +1863,48 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
         </div>
         <div class="mc-actions">
           <button class="btn sm primary" style="flex:1;" type="button" data-try-model="${esc(x.id)}">在线试用</button>
+          <button class="btn sm" type="button" data-model-detail="${esc(x.id)}">详情</button>
           <button class="btn sm" type="button" data-copy-model="${esc(x.id)}">复制 ID</button>
         </div>
       </div>`;
-    }).join('');
+    };
+    const renderDetailRow = (x) => {
+      const p = x.price, free = p.input === 0 && p.output === 0 && !p.perCall;
+      return `<div class="card model-detail-row">
+        <div class="md-model">
+          ${modelLogo(x.vendor, 'mc-logo sm')}
+          <div class="md-model-text">
+            <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap;">
+              <div class="mc-name">${esc(x.id)}</div>
+              <span class="pill ${x.id === 'auto' ? 'purple' : 'blue'}">${esc(x.info.tag)}</span>
+            </div>
+            <div class="md-desc">${esc(x.info.desc)}</div>
+          </div>
+        </div>
+        <div class="md-rate"><div class="lbl">输入 / 百万 Token</div><div class="val">${rateText(p.input, free)}</div></div>
+        <div class="md-rate"><div class="lbl">输出 / 百万 Token</div><div class="val">${rateText(p.output, free)}</div></div>
+        <div class="md-rate"><div class="lbl">按次附加费</div><div class="val">${p.perCall ? curSym() + fmtRate(p.perCall) : '<span class="muted">无</span>'}</div><div class="lbl" style="margin-top:2px;">${p.custom ? '专属费率' : '默认费率'}</div></div>
+        <div class="md-actions">
+          <button class="btn sm primary" type="button" data-try-model="${esc(x.id)}">试用</button>
+          <button class="btn sm" type="button" data-model-detail="${esc(x.id)}">详情</button>
+          <button class="btn sm" type="button" data-copy-model="${esc(x.id)}">复制</button>
+        </div>
+      </div>`;
+    };
+    $('modelGrid').innerHTML = ordered.map((g) => `
+      <section class="vendor-group" data-vendor="${esc(g.vendor.key)}">
+        <div class="vendor-head">
+          ${modelLogo(g.vendor, 'vendor-logo')}
+          <div class="vendor-head-text">
+            <div class="vendor-name">${esc(g.vendor.name)}</div>
+            <div class="vendor-sub">${g.items.length} 个在线模型</div>
+          </div>
+          <span class="pill gray">${g.items.length} 个模型</span>
+        </div>
+        ${state.modelView === 'detail'
+          ? `<div class="model-detail-list">${g.items.map(renderDetailRow).join('')}</div>`
+          : `<div class="model-grid">${g.items.map(renderGridCard).join('')}</div>`}
+      </section>`).join('');
   }
 
   // ---------- 费用账单 ----------
@@ -2561,7 +2751,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
         else if (a === 'copy-quick') copyText($('quickCurl').textContent.replace(/sk-\.\.\./, state.key || 'sk-YOUR_API_KEY'), 'curl 命令已复制');
       }
       const tryBtn = e.target.closest('[data-try-model]');
-      if (tryBtn) { setModel(tryBtn.dataset.tryModel); navigate('chat'); }
+      if (tryBtn) { closeModelDetail(); setModel(tryBtn.dataset.tryModel); navigate('chat'); return; }
+      const detailBtn = e.target.closest('[data-model-detail]');
+      if (detailBtn) { openModelDetail(detailBtn.dataset.modelDetail); return; }
+      const modeBtn = e.target.closest('[data-model-mode]');
+      if (modeBtn) { setModelView(modeBtn.dataset.modelMode, true); return; }
       const cpModel = e.target.closest('[data-copy-model]');
       if (cpModel) copyText(cpModel.dataset.copyModel, '模型 ID 已复制');
       const cc = e.target.closest('[data-copy-code]');
@@ -2627,6 +2821,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     $('miniModal').addEventListener('click', (e) => { if (e.target === $('miniModal')) closeMini(false); });
 
     $('modelSearch').addEventListener('input', renderModelsGrid);
+    $('btnModelDetailClose').addEventListener('click', closeModelDetail);
+    $('modelDetailModal').addEventListener('click', (e) => { if (e.target === $('modelDetailModal')) closeModelDetail(); });
     $('chatModel').addEventListener('change', (e) => { setModel(e.target.value); renderMessages(); });
     $('chatKeySelect').addEventListener('change', (e) => { const id = e.target.value; if (state.savedTokens[id]) setChatKey(state.savedTokens[id], id); });
     $('btnChatKeyCustom').addEventListener('click', async () => {
@@ -2683,9 +2879,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       if (VIEWS[v]) navigate(v, { fromHash: true });
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { closeAuthModal(); closeMini(false); closeSidebar(); return; }
+      if (e.key === 'Escape') { closeModelDetail(); closeAuthModal(); closeMini(false); closeSidebar(); return; }
       if (e.key !== 'Tab') return;
-      const mask = !$('miniModal').classList.contains('hidden') ? $('miniModal') : (!$('authModal').classList.contains('hidden') ? $('authModal') : null);
+      const mask = !$('modelDetailModal').classList.contains('hidden') ? $('modelDetailModal') : (!$('miniModal').classList.contains('hidden') ? $('miniModal') : (!$('authModal').classList.contains('hidden') ? $('authModal') : null));
       if (!mask) return;
       const items = Array.from(mask.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')).filter((el) => !el.closest('.hidden'));
       if (!items.length) { e.preventDefault(); return; }
@@ -2703,6 +2899,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     state.paymentReturnOrderNo = /^[A-Za-z0-9_-]{1,120}$/.test(paymentRef) ? paymentRef : '';
     state.deviceId = getDeviceId();
     state.model = readStore(STORE_MODEL) || 'auto';
+    state.modelView = readStore('astra_relay_models_view') === 'detail' ? 'detail' : 'grid';
     state.key = readStore(STORE_KEY) || '';
     state.activeKeyId = readStore(STORE_KEY_ID) || '';
     let initialView = location.hash ? location.hash.replace('#', '') : '';
