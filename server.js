@@ -291,7 +291,7 @@ function loadAccounts() {
     u.id = u.id || newAccountId('u');
     u.username = normalizeUsername(u.username);
     u.usernameLower = String(u.usernameLower || u.username).toLowerCase();
-    u.status = u.status === 'disabled' ? 'disabled' : 'active';
+    u.status = (u.status === 'disabled' || u.status === 'pending') ? u.status : 'active';
     u.createdAt = Number(u.createdAt) || Date.now();
     u.lastLoginAt = Number(u.lastLoginAt) || 0;
     u.keys = Array.isArray(u.keys) ? u.keys : [];
@@ -373,12 +373,14 @@ function createdKeyOut(issued) {
 
 function accountsSummary() {
   let activeUsers = 0;
+  let pendingUsers = 0;
   let keys = 0;
   for (const u of accounts.users) {
     if (u.status === 'active') activeUsers++;
+    if (u.status === 'pending') pendingUsers++;
     keys += activeAccountKeys(u).length;
   }
-  return { users: accounts.users.length, activeUsers, keys };
+  return { users: accounts.users.length, activeUsers, pendingUsers, keys };
 }
 
 function adminAccountsPayload() {
@@ -1321,6 +1323,22 @@ async function handleAdminApi(req, res, u) {
       return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
     }
 
+    if (action === 'account/create') {
+      const username = normalizeUsername(body.username);
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!USERNAME_RE.test(username)) return sendJson(res, 400, { error: { message: '用户名需为 2-24 位，支持字母、数字、中文、下划线、短横线和点' } });
+      if (password.trim().length < 6 || password.length > 128) return sendJson(res, 400, { error: { message: '密码长度需为 6-128 位' } });
+      if (findAccountByUsername(username)) return sendJson(res, 409, { error: { message: '该用户名已被使用' } });
+      const user = {
+        id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
+        passwordHash: hashPassword(password), status: 'active',
+        createdAt: Date.now(), lastLoginAt: 0, keys: [],
+      };
+      accounts.users.push(user);
+      saveAccountsNow();
+      return sendJson(res, 200, adminAccountsPayload());
+    }
+
     if (action === 'account/settings') {
       if (typeof body.allowRegistration !== 'boolean') return sendJson(res, 400, { error: { message: 'allowRegistration 必须是布尔值' } });
       accounts.allowRegistration = body.allowRegistration;
@@ -1331,7 +1349,7 @@ async function handleAdminApi(req, res, u) {
     if (action === 'account/status') {
       const user = findAccountById(String(body.userId || '').trim());
       if (!user) return sendJson(res, 404, { error: { message: '账号不存在' } });
-      if (body.status !== 'active' && body.status !== 'disabled') return sendJson(res, 400, { error: { message: 'status 必须是 active 或 disabled' } });
+      if (!['active', 'disabled', 'pending'].includes(body.status)) return sendJson(res, 400, { error: { message: 'status 必须是 active、disabled 或 pending' } });
       user.status = body.status;
       saveAccountsNow();
       return sendJson(res, 200, adminAccountsPayload());
@@ -1469,19 +1487,18 @@ async function handleAccountApi(req, res, u) {
     if (findAccountByUsername(username)) return sendJson(res, 409, { error: { message: '该用户名已被使用' } });
     const user = {
       id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
-      passwordHash: hashPassword(password), status: 'active',
-      createdAt: Date.now(), lastLoginAt: Date.now(), keys: [],
+      passwordHash: hashPassword(password), status: 'pending',
+      createdAt: Date.now(), lastLoginAt: 0, keys: [],
     };
-    const issued = issueAccountKey(user, '默认密钥');
     accounts.users.push(user);
     saveAccountsNow();
-    const exp = Date.now() + SESSION_TTL_MS;
-    res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'set-cookie': sessionCookieHeader(req, signSession(user.id, exp), Math.floor(SESSION_TTL_MS / 1000)),
-      ...CORS,
+    return sendJson(res, 200, {
+      ok: true,
+      pending: true,
+      user: { username: user.username, status: 'pending' },
+      allowRegistration: registrationOpen(),
+      message: '注册申请已提交，请等待管理员审核通过后登录',
     });
-    return res.end(JSON.stringify({ ok: true, user: publicAccount(user), usage: accountUsage(user), createdKey: createdKeyOut(issued), allowRegistration: registrationOpen() }));
   }
 
   if (action === 'login') {
@@ -1500,6 +1517,7 @@ async function handleAccountApi(req, res, u) {
       noteLoginFailure(ip);
       return sendJson(res, 401, { error: { message: '用户名或密码不正确' } });
     }
+    if (user.status === 'pending') return sendJson(res, 403, { error: { message: '账号正在等待管理员审核，请审核通过后再登录' } });
     if (user.status !== 'active') return sendJson(res, 403, { error: { message: '账号已被停用，请联系管理员' } });
     clearLoginFailures(ip);
     user.lastLoginAt = Date.now();

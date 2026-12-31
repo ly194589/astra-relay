@@ -425,9 +425,243 @@ button { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+
+/* ===== Aurora visual refresh ===== */
+:root {
+  --bg: #050814;
+  --bg-soft: #080d1c;
+  --panel: #0b1328;
+  --panel-2: #0f1933;
+  --panel-3: #14203f;
+  --line: rgba(160, 180, 230, .13);
+  --line-strong: rgba(160, 180, 230, .26);
+  --text: #f2f5ff;
+  --muted: #93a2c4;
+  --faint: #64749a;
+  --accent: #7b8cff;
+  --accent-2: #4fd8ff;
+  --radius: 18px;
+  --radius-lg: 26px;
+  --font-sans: "Inter", "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+body {
+  background:
+    radial-gradient(1100px 620px at 12% -10%, rgba(86, 100, 255, .30), transparent 60%),
+    radial-gradient(900px 520px at 92% 0%, rgba(34, 211, 238, .14), transparent 58%),
+    radial-gradient(700px 520px at 55% 100%, rgba(163, 112, 255, .12), transparent 68%),
+    var(--bg);
+}
+.ambient { position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; }
+.ambient span { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .5; animation: floatOrb 18s ease-in-out infinite alternate; }
+.ambient span:nth-child(1) { width: 520px; height: 520px; top: -180px; left: -120px; background: radial-gradient(circle, rgba(99, 102, 241, .55), transparent 68%); }
+.ambient span:nth-child(2) { width: 440px; height: 440px; top: 12%; right: -140px; background: radial-gradient(circle, rgba(34, 211, 238, .35), transparent 68%); animation-delay: -6s; }
+.ambient span:nth-child(3) { width: 500px; height: 500px; bottom: -240px; left: 30%; background: radial-gradient(circle, rgba(168, 85, 247, .30), transparent 68%); animation-delay: -12s; }
+@keyframes floatOrb {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(32px, -26px, 0) scale(1.08); }
+}
+body::before {
+  background-image: radial-gradient(rgba(255, 255, 255, .07) 1px, transparent 1px);
+  background-size: 26px 26px;
+  mask-image: radial-gradient(ellipse 90% 60% at 50% 0%, #000 20%, transparent 85%);
+  -webkit-mask-image: radial-gradient(ellipse 90% 60% at 50% 0%, #000 20%, transparent 85%);
+}
+
+/* Header */
+.site-header { background: rgba(5, 9, 20, .62); border-bottom-color: rgba(160, 180, 230, .10); box-shadow: 0 12px 40px -30px rgba(0, 0, 0, .9); }
+.header-inner { height: 70px; }
+.brand { font-size: 18px; gap: 11px; }
+.brand-mark { width: 34px; height: 34px; border-radius: 11px; background: linear-gradient(145deg, rgba(123, 140, 255, .38), rgba(79, 216, 255, .15)); box-shadow: 0 0 26px -6px rgba(123, 140, 255, .55), inset 0 1px 0 rgba(255, 255, 255, .20); }
+.brand-mark svg { width: 19px; height: 19px; }
+.brand em { color: #9aa8ca; }
+.nav-links { gap: 2px; padding: 4px; border: 1px solid rgba(160, 180, 230, .09); border-radius: 999px; background: rgba(11, 18, 36, .5); }
+.nav-links a { padding: 6px 14px; font-size: 13px; }
+.nav-links a:hover { color: #fff; background: rgba(123, 140, 255, .14); }
+.key-trigger { padding: 8px 15px; font-size: 13px; font-weight: 600; border-color: rgba(123, 140, 255, .35); background: linear-gradient(135deg, rgba(123, 140, 255, .18), rgba(79, 216, 255, .08)); box-shadow: 0 8px 24px -14px rgba(123, 140, 255, .8); transition: border-color .18s, background .18s, transform .18s; }
+.key-trigger:hover { border-color: rgba(123, 140, 255, .7); background: linear-gradient(135deg, rgba(123, 140, 255, .28), rgba(79, 216, 255, .12)); transform: translateY(-1px); }
+
+/* Hero */
+.hero { padding: 88px 0 56px; gap: 60px; grid-template-columns: 1.05fr .95fr; }
+.hero-copy, .endpoint-card { animation: riseIn .7s cubic-bezier(.22, 1, .36, 1) both; }
+.endpoint-card { animation-delay: .08s; }
+@keyframes riseIn {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
+}
+.eyebrow { margin-bottom: 24px; padding: 7px 14px; font-size: 11px; letter-spacing: .18em; background: rgba(123, 140, 255, .10); border-color: rgba(123, 140, 255, .34); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
+.eyebrow i { width: 6px; height: 6px; }
+.hero h1 { font-size: clamp(42px, 5.4vw, 76px); line-height: 1.03; letter-spacing: -.05em; font-weight: 800; text-wrap: balance; }
+.hero h1 span { background: linear-gradient(100deg, #d9deff 0%, #8b98ff 38%, #4fd8ff 78%, #a78bfa 100%); -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 10px 34px rgba(91, 125, 255, .28)); }
+.hero-lead { margin-top: 24px; font-size: 16.5px; line-height: 1.85; color: #aebad8; max-width: 580px; }
+.hero-actions { margin-top: 34px; gap: 14px; }
+.btn { border-radius: 13px; padding: 12px 20px; font-size: 14px; transition: transform .18s, border-color .18s, background .18s, box-shadow .18s; }
+.btn.primary { border: 0; background: linear-gradient(135deg, #7c8cff 0%, #5f7dff 46%, #3dc8ff 130%); box-shadow: 0 16px 38px -14px rgba(95, 125, 255, .85), inset 0 1px 0 rgba(255, 255, 255, .25); }
+.btn.primary:hover { transform: translateY(-2px); box-shadow: 0 20px 46px -14px rgba(95, 125, 255, .95); background: linear-gradient(135deg, #8a99ff 0%, #6c88ff 46%, #54d2ff 130%); }
+.btn:not(.primary):hover { transform: translateY(-2px); border-color: rgba(123, 140, 255, .55); background: rgba(123, 140, 255, .10); }
+.btn:focus-visible, .key-trigger:focus-visible, .icon-btn:focus-visible, .ghost-btn:focus-visible, .send-btn:focus-visible, .modal-close:focus-visible, .auth-switch button:focus-visible, .use-model:focus-visible, .docs-tab:focus-visible, .field input:focus-visible, .key-create-row input:focus-visible { outline: 2px solid rgba(123, 140, 255, .8); outline-offset: 2px; }
+.hero-stats { gap: 12px; margin-top: 38px; padding-top: 0; border-top: 0; }
+.hero-stat { flex: 1 1 0; min-width: 132px; padding: 14px 16px; border: 1px solid rgba(160, 180, 230, .12); border-radius: 16px; background: linear-gradient(160deg, rgba(16, 26, 52, .72), rgba(9, 14, 29, .56)); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+.hero-stat strong { font-size: 18px; font-weight: 700; letter-spacing: -.02em; background: linear-gradient(120deg, #eef2ff, #aebaff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero-stat span { margin-top: 6px; color: var(--faint); font-size: 11.5px; letter-spacing: .02em; }
+.endpoint-card { padding: 28px; border-radius: 28px; border-color: rgba(145, 164, 230, .20); background: linear-gradient(155deg, rgba(20, 31, 62, .94), rgba(7, 12, 26, .96)); box-shadow: 0 40px 100px -44px rgba(67, 94, 255, .55), 0 28px 70px -35px rgba(0, 0, 0, .95), inset 0 1px 0 rgba(255, 255, 255, .08); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.endpoint-card::before { width: 340px; height: 340px; right: -120px; top: -150px; background: radial-gradient(circle, rgba(105, 124, 255, .42), transparent 68%); }
+.endpoint-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; background: linear-gradient(145deg, rgba(180, 195, 255, .35), transparent 35%, rgba(79, 216, 255, .22)); -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor; mask-composite: exclude; pointer-events: none; }
+.live-pill { background: rgba(74, 222, 128, .09); border-color: rgba(74, 222, 128, .28); padding: 5px 11px; font-size: 12px; }
+.card-label { color: #7182a8; letter-spacing: .16em; font-size: 10.5px; }
+.endpoint-box { border-radius: 14px; padding: 13px 12px 13px 15px; background: rgba(4, 8, 18, .72); border-color: rgba(160, 180, 230, .16); box-shadow: inset 0 1px 6px rgba(0, 0, 0, .35); }
+.endpoint-box code { font-size: 13px; color: #d3ddff; }
+.client-chip { border-radius: 10px; padding: 7px 11px; background: rgba(255, 255, 255, .035); border-color: rgba(160, 180, 230, .13); font-size: 12px; color: #9dacce; }
+.card-note { margin-top: 20px; font-size: 12px; color: #7584a8; }
+
+/* Sections */
+.section { padding: 60px 0; scroll-margin-top: 88px; }
+.section-head { margin-bottom: 26px; }
+.section-tag { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 10px; padding: 4px 10px; border: 1px solid rgba(123, 140, 255, .25); background: rgba(123, 140, 255, .08); border-radius: 999px; color: #b9c4ff; font-size: 10.5px; letter-spacing: .16em; }
+.section-tag::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 8px var(--accent-2); }
+.section-head h2 { font-size: clamp(26px, 3.2vw, 38px); letter-spacing: -.04em; font-weight: 780; background: linear-gradient(120deg, #f4f6ff, #c7d0f3 70%, #9aa8d8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.section-head p { margin-top: 8px; font-size: 14px; }
+
+/* Chat workspace */
+.workspace { border-radius: 28px; border-color: rgba(150, 170, 230, .16); background: linear-gradient(180deg, rgba(12, 20, 40, .92), rgba(6, 10, 22, .95)); box-shadow: 0 40px 110px -48px rgba(45, 74, 200, .55), inset 0 1px 0 rgba(255, 255, 255, .05); height: min(76vh, 720px); }
+.model-side { background: linear-gradient(180deg, rgba(9, 15, 32, .78), rgba(6, 10, 22, .55)); border-right-color: rgba(150, 170, 230, .12); }
+.side-head { padding: 18px 18px 12px; font-size: 11px; letter-spacing: .14em; color: #8696b8; }
+.model-list { padding: 0 10px 12px; }
+.model-item { border-radius: 13px; padding: 9px 10px; transition: background .18s, border-color .18s; }
+.model-item:hover { background: rgba(123, 140, 255, .08); }
+.model-item.active { background: linear-gradient(135deg, rgba(123, 140, 255, .22), rgba(79, 216, 255, .07)); border-color: rgba(123, 140, 255, .42); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
+.model-glyph { width: 30px; height: 30px; border-radius: 10px; }
+.model-item-name { font-weight: 600; }
+.side-foot { border-top-color: rgba(150, 170, 230, .10); padding: 13px 16px; color: #66769a; }
+.chat-head { border-bottom-color: rgba(150, 170, 230, .10); background: rgba(9, 15, 31, .55); padding: 15px 20px; }
+.chat-head-copy strong { font-size: 14px; }
+.chat-head-model .model-glyph { width: 36px; height: 36px; border-radius: 12px; }
+.tag.stream { color: #b9d9ff; border-color: rgba(79, 216, 255, .28); background: rgba(79, 216, 255, .08); }
+.messages { padding: 26px 26px 18px; }
+.empty-state h3 { font-size: 23px; font-weight: 720; letter-spacing: -.03em; }
+.empty-orb { width: 62px; height: 62px; border-radius: 20px; margin-bottom: 18px; box-shadow: 0 0 70px -12px rgba(105, 124, 255, .8), inset 0 1px 0 rgba(255, 255, 255, .18); }
+.empty-orb svg { width: 28px; height: 28px; }
+.suggestion { border-radius: 13px; padding: 12px 14px; background: rgba(255, 255, 255, .035); border-color: rgba(150, 170, 230, .13); font-size: 12.5px; transition: border-color .16s, background .16s, transform .16s; }
+.suggestion:hover { border-color: rgba(123, 140, 255, .5); background: rgba(123, 140, 255, .12); transform: translateY(-1px); }
+.msg.user .msg-bubble { background: linear-gradient(135deg, rgba(123, 140, 255, .32), rgba(79, 216, 255, .12)); border-color: rgba(140, 157, 255, .32); box-shadow: 0 10px 30px -18px rgba(123, 140, 255, .7); }
+.msg-avatar { background: linear-gradient(145deg, rgba(123, 140, 255, .35), rgba(79, 216, 255, .10)); border-color: rgba(123, 140, 255, .4); }
+.md { color: #e9eeff; }
+.composer-wrap { border-top-color: rgba(150, 170, 230, .10); background: rgba(7, 12, 25, .72); padding: 14px 18px 12px; }
+.composer { border-radius: 17px; border-color: rgba(150, 170, 230, .20); background: rgba(4, 8, 18, .64); padding: 9px 9px 9px 15px; }
+.composer:focus-within { border-color: rgba(123, 140, 255, .7); box-shadow: 0 0 0 4px rgba(123, 140, 255, .12), 0 10px 30px -20px rgba(123, 140, 255, .8); }
+.send-btn { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(135deg, #7c8cff, #45c9ff); box-shadow: 0 10px 24px -10px rgba(95, 145, 255, .9); }
+
+/* Model cards */
+.models-grid { gap: 14px; }
+.model-card { position: relative; overflow: hidden; min-height: 164px; padding: 18px; border-radius: 20px; border-color: rgba(150, 170, 230, .13); background: linear-gradient(165deg, rgba(16, 26, 52, .72), rgba(8, 13, 28, .72)); transition: transform .2s, border-color .2s, background .2s, box-shadow .2s; }
+.model-card::after { content: ""; position: absolute; width: 160px; height: 160px; right: -80px; top: -90px; border-radius: 50%; background: radial-gradient(circle, rgba(123, 140, 255, .26), transparent 68%); opacity: 0; transition: opacity .25s; pointer-events: none; }
+.model-card:hover { transform: translateY(-4px); border-color: rgba(123, 140, 255, .45); background: linear-gradient(165deg, rgba(20, 32, 62, .9), rgba(9, 15, 32, .85)); box-shadow: 0 24px 55px -30px rgba(67, 94, 255, .55); }
+.model-card:hover::after { opacity: 1; }
+.model-card.auto { background: linear-gradient(155deg, rgba(100, 120, 255, .20), rgba(12, 20, 42, .82)); border-color: rgba(123, 140, 255, .38); }
+.model-card .model-glyph { width: 36px; height: 36px; border-radius: 12px; font-size: 12px; }
+.model-card h3 { margin-top: 14px; font-size: 13px; font-weight: 650; color: #eef2ff; }
+.model-card p { color: #8d9dc0; font-size: 12.5px; line-height: 1.6; margin: 7px 0 15px; }
+.use-model { border-radius: 10px; padding: 6px 11px; font-size: 11.5px; background: rgba(255, 255, 255, .04); border-color: rgba(150, 170, 230, .16); }
+.use-model:hover { background: rgba(123, 140, 255, .18); border-color: rgba(123, 140, 255, .55); }
+
+/* Docs */
+.docs-grid { gap: 24px; }
+.panel { border-radius: 22px; border-color: rgba(150, 170, 230, .14); background: linear-gradient(165deg, rgba(15, 24, 47, .78), rgba(8, 13, 28, .72)); padding: 24px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
+.panel h3 { font-size: 15px; font-weight: 680; margin-bottom: 18px; }
+.steps { gap: 18px; }
+.step { gap: 13px; }
+.step-num { width: 28px; height: 28px; border-radius: 9px; border: 0; background: linear-gradient(135deg, rgba(123, 140, 255, .38), rgba(79, 216, 255, .16)); color: #e3e9ff; box-shadow: inset 0 0 0 1px rgba(160, 180, 255, .25); font-size: 11.5px; }
+.step strong { font-size: 13.5px; margin-bottom: 3px; }
+.step p { font-size: 12.8px; line-height: 1.7; color: #8e9dbf; }
+.mini-code { border-radius: 11px; background: rgba(4, 8, 18, .65); border-color: rgba(150, 170, 230, .14); padding: 9px 9px 9px 12px; }
+.docs-tabs { gap: 4px; padding: 4px; border: 1px solid rgba(150, 170, 230, .12); border-radius: 11px; background: rgba(5, 9, 20, .35); width: fit-content; margin-bottom: 14px; }
+.docs-tab { border-radius: 8px; padding: 6px 12px; font-size: 12px; }
+.docs-tab.active { background: rgba(123, 140, 255, .18); border-color: rgba(123, 140, 255, .35); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
+.code-panel { border-radius: 15px; border-color: rgba(150, 170, 230, .14); background: #050913; box-shadow: inset 0 1px 10px rgba(0, 0, 0, .35); }
+.code-panel-head { padding: 9px 11px 9px 14px; border-bottom-color: rgba(150, 170, 230, .10); background: rgba(255, 255, 255, .025); font-size: 12px; }
+.code-panel pre { padding: 16px 17px; color: #d7e1fa; font-size: 12.5px; line-height: 1.75; }
+.endpoints { gap: 8px; margin-top: 17px; }
+.endpoint-chip { border-radius: 9px; padding: 6px 9px; background: rgba(255, 255, 255, .03); border-color: rgba(150, 170, 230, .13); }
+
+/* Modal & account */
+.modal { background: rgba(2, 5, 12, .76); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); padding: 24px; }
+.modal-card { position: relative; width: min(100%, 500px); padding: 28px; border-radius: 28px; border-color: rgba(160, 180, 255, .22); background: linear-gradient(160deg, #121c3a 0%, #0a1126 70%, #080d1e 100%); box-shadow: 0 40px 120px -30px rgba(34, 52, 150, .75), 0 30px 90px -20px rgba(0, 0, 0, .95), inset 0 1px 0 rgba(255, 255, 255, .08); }
+.modal-card::before { content: ""; position: absolute; left: 26px; right: 26px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(123, 140, 255, .9), rgba(79, 216, 255, .85), transparent); }
+.modal-icon { width: 44px; height: 44px; border-radius: 14px; background: linear-gradient(145deg, rgba(123, 140, 255, .26), rgba(79, 216, 255, .08)); box-shadow: 0 0 30px -12px rgba(123, 140, 255, .8); }
+.modal-icon svg { width: 21px; height: 21px; }
+.modal-card h3 { margin: 16px 0 6px; font-size: 22px; letter-spacing: -.03em; }
+.modal-desc { font-size: 13.2px; color: #93a2c4; line-height: 1.7; margin: 0; }
+.auth-switch { margin-top: 16px; padding: 4px; border-radius: 11px; background: rgba(255, 255, 255, .045); border: 1px solid rgba(150, 170, 230, .08); }
+.auth-switch button { padding: 6px 18px; border-radius: 8px; font-size: 12.5px; }
+.auth-switch button.active { background: linear-gradient(135deg, rgba(123, 140, 255, .26), rgba(79, 216, 255, .10)); color: #fff; box-shadow: inset 0 0 0 1px rgba(140, 160, 255, .28); }
+.field { margin-top: 14px; }
+.field label { margin-bottom: 6px; color: #8696b8; font-size: 11.5px; letter-spacing: .02em; }
+.field input { border-radius: 12px; border-color: rgba(150, 170, 230, .20); background: rgba(4, 8, 18, .58); padding: 11px 13px; font-size: 13.5px; transition: border-color .16s, box-shadow .16s; }
+.field input:focus { border-color: rgba(123, 140, 255, .7); box-shadow: 0 0 0 4px rgba(123, 140, 255, .12); }
+.key-create-row input { border-radius: 11px; border-color: rgba(150, 170, 230, .20); background: rgba(4, 8, 18, .58); padding: 9px 11px; }
+.key-create-row input:focus { border-color: rgba(123, 140, 255, .7); box-shadow: 0 0 0 3px rgba(123, 140, 255, .10); }
+.modal-hint { margin-top: 14px !important; color: #7182a6 !important; font-size: 11.8px !important; }
+.modal-err { color: #fda4af; }
+.pending-box { margin-top: 20px; padding: 24px 18px; border: 1px solid rgba(150, 170, 230, .16); border-radius: 18px; background: rgba(7, 12, 26, .55); text-align: center; }
+.pending-icon { width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 16px; display: grid; place-items: center; color: #c3ceff; background: linear-gradient(145deg, rgba(123, 140, 255, .28), rgba(79, 216, 255, .10)); border: 1px solid rgba(123, 140, 255, .35); box-shadow: 0 0 40px -14px rgba(123, 140, 255, .8); }
+.pending-icon svg { width: 25px; height: 25px; }
+.pending-box h4 { margin: 0 0 8px; font-size: 17px; letter-spacing: -.02em; }
+.pending-box p { margin: 0 auto 18px; max-width: 330px; color: #9aa8ca; font-size: 13px; line-height: 1.75; }
+.pending-box p b { color: #dfe6ff; font-weight: 600; }
+.pending-box .btn.block { margin-top: 0; }
+.account-head { margin-top: 18px; }
+.account-name { font-size: 20px; }
+.account-usage { gap: 8px; margin-top: 14px; }
+.usage-chip { border-radius: 10px; padding: 7px 10px; background: rgba(255, 255, 255, .035); border-color: rgba(150, 170, 230, .12); }
+.usage-chip b { color: #f1f4ff; }
+.key-reveal { border-radius: 14px; border-color: rgba(74, 222, 128, .32); background: rgba(74, 222, 128, .075); padding: 14px; }
+.key-reveal-code { border-radius: 10px; }
+.account-section-head { margin-top: 20px; }
+.account-key { border-radius: 12px; background: rgba(255, 255, 255, .03); border-color: rgba(150, 170, 230, .12); padding: 11px 12px; }
+.empty-keys { border-radius: 12px; }
+.toast { border-color: rgba(160, 180, 255, .28); background: rgba(15, 23, 46, .96); border-radius: 14px; padding: 11px 17px; box-shadow: 0 20px 50px -16px rgba(0, 0, 0, .9), inset 0 1px 0 rgba(255, 255, 255, .06); }
+.site-footer { margin-top: 50px; padding: 28px 0 38px; border-top-color: rgba(150, 170, 230, .10); }
+
+@media (max-width: 1020px) {
+  .hero { grid-template-columns: 1fr; gap: 34px; padding-top: 60px; }
+  .endpoint-card { max-width: 680px; }
+  .models-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .docs-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 860px) {
+  .nav-links { display: none; }
+  .header-inner { height: 62px; }
+  .hero { padding: 46px 0 32px; }
+  .hero h1 { font-size: clamp(36px, 10vw, 54px); }
+  .hero-lead { font-size: 14.8px; margin-top: 18px; }
+  .hero-stats { gap: 9px; margin-top: 28px; }
+  .hero-stat { padding: 11px 12px; min-width: 0; flex: 1 1 calc(33.33% - 9px); }
+  .hero-stat strong { font-size: 14.5px; }
+  .hero-stat span { font-size: 10.5px; }
+  .section { padding: 36px 0; }
+  .section-head { flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 20px; }
+  .workspace { border-radius: 22px; height: 74vh; min-height: 520px; }
+  .messages { padding: 18px 14px 12px; }
+  .chat-head { padding: 11px 13px; }
+  .composer-wrap { padding: 10px 10px 9px; }
+  .suggestions { grid-template-columns: 1fr; }
+  .model-card { min-height: 146px; padding: 15px; }
+  .panel { padding: 18px; border-radius: 18px; }
+  .modal { padding: 14px; }
+  .modal-card { padding: 22px; border-radius: 24px; }
+  .key-trigger { padding: 7px 11px; }
+  .key-trigger span.key-label { display: inline; }
+}
+@media (max-width: 430px) {
+  .models-grid { grid-template-columns: 1fr; }
+  .hero h1 { font-size: 36px; }
+  .endpoint-card { padding: 20px; }
+  .hero-stats { gap: 8px; }
+  .section-tag { display: inline-flex; }
+}
 </style>
 </head>
 <body>
+<div class="ambient" aria-hidden="true"><span></span><span></span><span></span></div>
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand" href="#" aria-label="Astra Relay 首页">
@@ -441,7 +675,7 @@ button { color: inherit; }
     </nav>
     <button class="key-trigger" id="keyTrigger" type="button" aria-haspopup="dialog" aria-controls="keyModal">
       <span class="key-dot" aria-hidden="true"></span>
-      <span class="key-label" id="keyLabel">设置访问密钥</span>
+      <span class="key-label" id="keyLabel">登录 / 注册</span>
     </button>
   </div>
 </header>
@@ -576,8 +810,8 @@ button { color: inherit; }
           <div class="step">
             <div class="step-num">2</div>
             <div style="flex:1;min-width:0">
-              <strong>设置 API Key</strong>
-              <p>在右上角注册 / 登录后创建个人 API 密钥，或使用站长发放的访问密钥；客户端会以 <code style="font-family:var(--font-mono);font-size:11.5px;color:#c5d1f4">Authorization: Bearer …</code> 发送。</p>
+              <strong>获取 API Key</strong>
+              <p>在右上角提交注册申请，等待管理员审核通过后登录，进入「我的 API 密钥」创建个人密钥；客户端会以 <code style="font-family:var(--font-mono);font-size:11.5px;color:#c5d1f4">Authorization: Bearer …</code> 发送。</p>
             </div>
           </div>
           <div class="step">
@@ -619,7 +853,7 @@ button { color: inherit; }
   </div>
 </footer>
 
-<!-- ===== 账号与访问密钥弹窗 ===== -->
+<!-- ===== 账号中心弹窗 ===== -->
 <div class="modal hidden" id="keyModal" role="dialog" aria-modal="true" aria-labelledby="keyModalTitle">
   <div class="modal-card">
     <div class="modal-top">
@@ -630,15 +864,11 @@ button { color: inherit; }
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <h3 id="keyModalTitle">账号与访问密钥</h3>
-    <div class="modal-tabs" role="tablist" aria-label="账号与密钥">
-      <button class="modal-tab active" id="modalTabAccount" type="button" role="tab" data-modal-tab="account">账号</button>
-      <button class="modal-tab" id="modalTabKey" type="button" role="tab" data-modal-tab="key">访问密钥</button>
-    </div>
+    <h3 id="keyModalTitle">账号中心</h3>
+    <p class="modal-desc" id="modalLead">登录账号后可创建和管理自己的 API 密钥，也可以直接在页面里对话。</p>
 
     <div id="paneAccount" role="tabpanel">
       <div id="authLoggedOut">
-        <p class="modal-desc" id="authDesc">登录账号后可创建和管理自己的 API 密钥，也可以直接在页面里对话。</p>
         <div class="auth-switch" id="authSwitch">
           <button type="button" id="authModeLogin" class="active">登录</button>
           <button type="button" id="authModeRegister">注册</button>
@@ -653,7 +883,18 @@ button { color: inherit; }
         </div>
         <div class="modal-err" id="authErr" role="alert"></div>
         <button class="btn primary block" id="authSubmitBtn" type="button">登录</button>
-        <p class="modal-hint" id="authHint">登录后可在「我的 API 密钥」中创建、撤销密钥；新密钥会自动设为当前对话密钥。</p>
+        <p class="modal-hint" id="authHint">登录后可在「我的 API 密钥」中创建个人密钥；密钥仅在创建时显示一次。</p>
+      </div>
+
+      <div id="authPending" class="hidden">
+        <div class="pending-box">
+          <div class="pending-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3.2 1.9"/></svg>
+          </div>
+          <h4>注册申请已提交</h4>
+          <p>账号 <b id="pendingName"></b> 正在等待管理员审核。审核通过后即可登录并创建自己的 API 密钥。</p>
+          <button class="btn block primary" id="btnPendingBack" type="button">返回登录</button>
+        </div>
       </div>
 
       <div id="authLoggedIn" class="hidden">
@@ -685,22 +926,6 @@ button { color: inherit; }
         <div class="account-keys" id="accountKeyList"></div>
         <p class="account-keys-note">每个账号最多 10 个有效密钥。密钥只在创建时显示一次，服务端只保存 SHA-256 指纹；撤销后使用该密钥的请求会立即失效。</p>
       </div>
-    </div>
-
-    <div id="paneKey" class="hidden" role="tabpanel">
-      <p class="modal-desc">使用账号创建的密钥或站长发放的 API Key 解锁在线对话。密钥只保存在当前浏览器，不会发送给第三方。</p>
-      <div class="key-input-wrap">
-        <input id="keyInput" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" aria-label="访问密钥" />
-        <button class="key-eye" id="keyEye" type="button" aria-label="显示密钥">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.4"/></svg>
-        </button>
-      </div>
-      <div class="modal-err" id="keyErr" role="alert"></div>
-      <div class="modal-actions">
-        <button class="btn ghost hidden" id="keyClearBtn" type="button">清除密钥</button>
-        <button class="btn primary" id="keySaveBtn" type="button">保存并验证</button>
-      </div>
-      <p class="modal-hint">密钥验证通过后会保存在本机浏览器，下次打开无需重复输入。</p>
     </div>
   </div>
 </div>
@@ -761,7 +986,6 @@ button { color: inherit; }
     abort: null,
     online: false,
     codeTab: 'curl',
-    showKey: false,
     modalPrompted: false,
     toastTimer: null,
     account: null,
@@ -769,7 +993,7 @@ button { color: inherit; }
     accountLoaded: false,
     allowRegistration: true,
     authMode: 'login',
-    modalTab: 'account',
+    pendingUsername: '',
     revealKey: '',
     revealKeyId: '',
     activeKeyId: readStore(STORE_KEY_ID) || ''
@@ -980,53 +1204,48 @@ button { color: inherit; }
     const logged = !!(state.account && state.account.username);
     const has = hasKey();
     $('keyTrigger').classList.toggle('ready', logged || has);
-    $('keyLabel').textContent = logged ? ('@' + state.account.username) : (has ? '已配置密钥' : '登录 / 设置密钥');
+    $('keyLabel').textContent = logged ? ('@' + state.account.username) : '登录 / 注册';
     $('keyHint').innerHTML = logged
       ? `<span style="color:#4ade80">● @${esc(state.account.username)} 已登录</span>`
-      : (has ? '<span style="color:#4ade80">● 密钥已就绪</span>' : '<span class="key-inline" id="openKeyInline">点击登录或设置访问密钥</span>');
+      : (has ? '<span style="color:#4ade80">● 密钥已就绪</span>' : '<span class="key-inline" id="openKeyInline">点击登录 / 注册</span>');
     if (!has && !logged) {
       const inline = document.getElementById('openKeyInline');
       if (inline) inline.addEventListener('click', () => openKeyModal());
-    }
-    $('keyClearBtn').classList.toggle('hidden', !has);
-  }
-  function setModalTab(tab) {
-    const next = tab === 'key' ? 'key' : 'account';
-    state.modalTab = next;
-    $('modalTabAccount').classList.toggle('active', next === 'account');
-    $('modalTabKey').classList.toggle('active', next === 'key');
-    $('paneAccount').classList.toggle('hidden', next !== 'account');
-    $('paneKey').classList.toggle('hidden', next !== 'key');
-    if (next === 'key') setTimeout(() => $('keyInput').focus(), 30);
-    else {
-      renderAccountModal();
-      if (!state.accountLoaded) refreshAccount();
-      setTimeout(() => { if (state.account) $('newKeyName').focus(); else $('authUsername').focus(); }, 30);
     }
   }
   function renderAccountModal() {
     if (!$('paneAccount')) return;
     const loggedIn = !!(state.account && state.account.username);
-    $('authLoggedOut').classList.toggle('hidden', loggedIn);
+    const pending = !loggedIn && !!state.pendingUsername;
+    $('authLoggedOut').classList.toggle('hidden', loggedIn || pending);
+    $('authPending').classList.toggle('hidden', !pending);
     $('authLoggedIn').classList.toggle('hidden', !loggedIn);
     const regBtn = $('authModeRegister');
     regBtn.classList.toggle('hidden', !state.allowRegistration);
+    if (pending) {
+      $('pendingName').textContent = '@' + state.pendingUsername;
+      $('modalLead').textContent = '注册申请已提交，等待管理员审核。';
+      return;
+    }
     if (!loggedIn) {
       const mode = state.authMode === 'register' && state.allowRegistration ? 'register' : 'login';
       state.authMode = mode;
       $('authModeLogin').classList.toggle('active', mode === 'login');
       $('authModeRegister').classList.toggle('active', mode === 'register');
-      $('authDesc').textContent = mode === 'register'
-        ? '注册新账号，系统会自动创建一个默认 API 密钥，可用于在线对话和客户端接入。'
+      $('modalLead').textContent = mode === 'register'
+        ? '提交账号注册申请，管理员审核通过后才能登录并创建自己的 API 密钥。'
         : '登录账号后可创建和管理自己的 API 密钥，也可以直接在页面里对话。';
-      $('authSubmitBtn').textContent = mode === 'register' ? '注册并登录' : '登录';
+      $('authSubmitBtn').textContent = mode === 'register' ? '提交注册申请' : '登录';
       $('authPassword').setAttribute('autocomplete', mode === 'register' ? 'new-password' : 'current-password');
-      $('authHint').textContent = state.allowRegistration
-        ? '注册即可使用；每个账号可创建多个 API 密钥，密钥仅在创建时显示一次。'
-        : '当前暂未开放自助注册，请联系管理员开通账号，或直接在「访问密钥」中填写已有密钥。';
+      $('authHint').textContent = mode === 'register'
+        ? (state.allowRegistration
+          ? '注册申请需管理员审核通过后才能登录；审核通过后可创建最多 10 个个人 API 密钥。'
+          : '当前暂未开放自助注册，请联系管理员开通账号。')
+        : '登录账号后可在「我的 API 密钥」中创建个人密钥，用于在线对话与客户端接入。';
       $('keyReveal').classList.add('hidden');
       return;
     }
+    $('modalLead').textContent = '在这里管理个人 API 密钥和查看账号用量。';
     const u = state.account;
     $('accountName').textContent = '@' + u.username;
     $('accountSub').textContent = '账号 ID：' + u.id + ' · 注册于 ' + fmtFullDate(u.createdAt);
@@ -1080,19 +1299,19 @@ button { color: inherit; }
     updateKeyUI();
     if (!$('keyModal').classList.contains('hidden')) renderAccountModal();
   }
-  function openKeyModal(errMsg, preferTab) {
+  function openKeyModal(errMsg, preferMode) {
     const modal = $('keyModal');
     modal.classList.remove('hidden');
-    const initialTab = preferTab || (state.account ? 'account' : (hasKey() ? 'key' : 'account'));
-    setModalTab(initialTab);
-    $('keyErr').textContent = errMsg || '';
+    if (preferMode === 'register' && state.allowRegistration) state.authMode = 'register';
     $('authErr').textContent = '';
-    $('keyInput').value = state.key || '';
-    $('keyInput').type = state.showKey ? 'text' : 'password';
-    $('keySaveBtn').disabled = false;
-    $('keySaveBtn').textContent = '保存并验证';
+    renderAccountModal();
     if (state.account) refreshAccount();
-    if (initialTab === 'key') setTimeout(() => $('keyInput').focus(), 30);
+    setTimeout(() => {
+      if (state.account) $('newKeyName').focus();
+      else if (state.pendingUsername) $('btnPendingBack').focus();
+      else $('authUsername').focus();
+    }, 30);
+    if (errMsg) $('authErr').textContent = errMsg;
   }
   function closeKeyModal() { $('keyModal').classList.add('hidden'); }
   function setAuthMode(mode) {
@@ -1100,6 +1319,7 @@ button { color: inherit; }
       $('authErr').textContent = '当前暂未开放自助注册，请联系管理员';
       return;
     }
+    state.pendingUsername = '';
     state.authMode = mode === 'register' ? 'register' : 'login';
     $('authErr').textContent = '';
     renderAccountModal();
@@ -1112,24 +1332,28 @@ button { color: inherit; }
     errEl.textContent = '';
     if (!username) { errEl.textContent = '请输入用户名'; return; }
     if (!password) { errEl.textContent = '请输入密码'; return; }
-    if (state.authMode === 'register' && password.length < 6) { errEl.textContent = '密码至少需要 6 位'; return; }
+    const isRegister = state.authMode === 'register';
+    if (isRegister && password.length < 6) { errEl.textContent = '密码至少需要 6 位'; return; }
     const btn = $('authSubmitBtn');
-    btn.disabled = true; btn.textContent = state.authMode === 'register' ? '注册中…' : '登录中…';
+    btn.disabled = true; btn.textContent = isRegister ? '提交中…' : '登录中…';
     try {
-      const res = await accountApi(state.authMode === 'register' ? 'register' : 'login', { username, password });
+      const res = await accountApi(isRegister ? 'register' : 'login', { username, password });
+      state.allowRegistration = res.allowRegistration !== false;
+      if (isRegister && res.pending) {
+        state.pendingUsername = (res.user && res.user.username) || username;
+        state.authMode = 'login';
+        $('authPassword').value = '';
+        renderAccountModal();
+        updateKeyUI();
+        toast('注册申请已提交，请等待管理员审核');
+        return;
+      }
       state.account = res.user;
       state.usage = res.usage || null;
-      state.allowRegistration = res.allowRegistration !== false;
       state.accountLoaded = true;
-      if (res.createdKey) {
-        state.revealKey = res.createdKey.token;
-        state.revealKeyId = res.createdKey.id;
-        setActiveKey(res.createdKey.token, res.createdKey.id);
-        toast('注册成功，已创建默认密钥并设为当前对话密钥');
-      } else {
-        toast('登录成功');
-      }
+      state.pendingUsername = '';
       $('authPassword').value = '';
+      toast('登录成功');
       renderAccountModal();
       updateKeyUI();
       if (state.autoSendAfterKey && hasKey()) { state.autoSendAfterKey = false; closeKeyModal(); sendMessage(); }
@@ -1143,9 +1367,10 @@ button { color: inherit; }
   async function logoutAccount() {
     try { await accountApi('logout', {}); } catch {}
     state.account = null; state.usage = null; state.revealKey = ''; state.revealKeyId = '';
+    state.pendingUsername = '';
     state.authMode = 'login';
     setActiveKey('', '');
-    renderAccountModal(); updateKeyUI(); toast('已退出登录，本机密钥已清除');
+    renderAccountModal(); updateKeyUI(); toast('已退出登录');
   }
   async function createAccountKey() {
     if (!state.account) return;
@@ -1162,6 +1387,7 @@ button { color: inherit; }
       setActiveKey(res.createdKey.token, res.createdKey.id);
       renderAccountModal(); updateKeyUI();
       toast('新密钥已创建，并设为当前对话密钥');
+      if (state.autoSendAfterKey) { state.autoSendAfterKey = false; closeKeyModal(); sendMessage(); }
     } catch (e) {
       toast(e.message || '创建失败');
     } finally {
@@ -1181,40 +1407,6 @@ button { color: inherit; }
     } catch (e) {
       toast(e.message || '撤销失败');
     }
-  }
-  async function validateKey(rawKey) {
-    const resp = await fetch('/v1/models', { headers: { 'Authorization': 'Bearer ' + rawKey }, cache: 'no-store' });
-    if (resp.ok) return true;
-    let detail = '';
-    try { const j = await resp.json(); detail = (j && j.error && j.error.message) || ''; } catch {}
-    if (resp.status === 401) throw new Error('密钥无效，请检查是否复制完整');
-    if (resp.status === 403) {
-      if (/account has been disabled/i.test(detail)) throw new Error('账号已被停用，请联系管理员');
-      throw new Error(detail || '密钥或来源 IP 已被限制');
-    }
-    if (resp.status === 429) throw new Error('请求过于频繁，请稍后再试');
-    throw new Error(detail || `验证失败（HTTP ${resp.status}）`);
-  }
-  async function saveKey() {
-    const raw = $('keyInput').value.trim();
-    if (!raw) { $('keyErr').textContent = '请输入访问密钥'; return; }
-    const btn = $('keySaveBtn');
-    btn.disabled = true; btn.textContent = '验证中…'; $('keyErr').textContent = '';
-    try {
-      await validateKey(raw);
-      setActiveKey(raw, '');
-      closeKeyModal(); toast('密钥已保存，可以开始对话了');
-      if (state.autoSendAfterKey) { state.autoSendAfterKey = false; sendMessage(); }
-    } catch (e) {
-      $('keyErr').textContent = e.message || '验证失败';
-    } finally {
-      btn.disabled = false; btn.textContent = '保存并验证';
-    }
-  }
-  function clearKey() {
-    setActiveKey('', '');
-    $('keyInput').value = '';
-    closeKeyModal(); toast('已清除本机密钥');
   }
 
   // ===== 消息界面 =====
@@ -1486,8 +1678,10 @@ button { color: inherit; }
     $('keyTrigger').addEventListener('click', () => openKeyModal());
     $('keyModalClose').addEventListener('click', closeKeyModal);
     $('keyModal').addEventListener('click', (e) => { if (e.target === $('keyModal')) closeKeyModal(); });
-    $('modalTabAccount').addEventListener('click', () => setModalTab('account'));
-    $('modalTabKey').addEventListener('click', () => setModalTab('key'));
+    $('btnPendingBack').addEventListener('click', () => {
+      state.pendingUsername = ''; state.authMode = 'login'; $('authErr').textContent = '';
+      renderAccountModal(); setTimeout(() => { try { $('authUsername').focus(); } catch {} }, 30);
+    });
     $('authModeLogin').addEventListener('click', () => setAuthMode('login'));
     $('authModeRegister').addEventListener('click', () => setAuthMode('register'));
     $('authSubmitBtn').addEventListener('click', submitAuth);
@@ -1502,14 +1696,6 @@ button { color: inherit; }
     });
     $('keyRevealCopy').addEventListener('click', () => copyText(state.revealKey || '', '密钥已复制'));
     $('keyRevealDismiss').addEventListener('click', () => { state.revealKey = ''; state.revealKeyId = ''; renderAccountModal(); });
-    $('keySaveBtn').addEventListener('click', saveKey);
-    $('keyClearBtn').addEventListener('click', clearKey);
-    $('keyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveKey(); } });
-    $('keyEye').addEventListener('click', () => {
-      state.showKey = !state.showKey;
-      $('keyInput').type = state.showKey ? 'text' : 'password';
-      $('keyEye').setAttribute('aria-label', state.showKey ? '隐藏密钥' : '显示密钥');
-    });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { if (!$('keyModal').classList.contains('hidden')) closeKeyModal(); }
     });
