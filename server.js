@@ -564,6 +564,7 @@ function loadAccounts() {
     u.lastLoginAt = Number(u.lastLoginAt) || 0;
     u.keys = Array.isArray(u.keys) ? u.keys : [];
     u.usage = normalizeUserUsage(u.usage);
+    u.recentCalls = Array.isArray(u.recentCalls) ? u.recentCalls.slice(-300) : [];
     for (const k of u.keys) {
       if (!k || typeof k !== 'object') continue;
       k.id = k.id || newAccountId('k');
@@ -941,6 +942,7 @@ let callSeq = 0;
 let callsSaveTimer = null;
 
 function clampInt(v, def, min, max) {
+  if (v === undefined || v === null || v === '') return def;
   const n = Math.round(Number(v));
   if (!Number.isFinite(n)) return def;
   return Math.min(max, Math.max(min, n));
@@ -1031,9 +1033,18 @@ function addCallRecord(rec) {
   callLog.push(item);
   if (callLog.length > CALL_LOG_MAX) callLog.splice(0, callLog.length - CALL_LOG_MAX);
   saveCallLogSoon();
+  if (item.userId) {
+    const owner = findAccountById(item.userId);
+    if (owner) {
+      if (!Array.isArray(owner.recentCalls)) owner.recentCalls = [];
+      owner.recentCalls.push(recentCallEntry(item));
+      if (owner.recentCalls.length > USER_RECENT_CALLS_MAX) owner.recentCalls.splice(0, owner.recentCalls.length - USER_RECENT_CALLS_MAX);
+      saveAccountsSoon();
+    }
+  }
 }
 
-const abuse = { settings: { ...DEFAULT_ABUSE_SETTINGS }, blockedIps: [], blockedKeys: [] };
+const abuse = { settings: { ...DEFAULT_ABUSE_SETTINGS }, blockedIps: [], blockedKeys: [], dismissed: [] };
 
 function loadAbuse() {
   const j = safeReadJson(ABUSE_FILE);
@@ -1057,6 +1068,9 @@ function loadAbuse() {
       .filter((x) => x && /^[0-9a-f]{8,64}$/.test(String(x.hash || '')))
       .slice(-1000)
       .map((x) => ({ id: String(x.id || newId()), hash: String(x.hash), mask: String(x.mask || '').slice(0, 80), note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0 }));
+  }
+  if (Array.isArray(j.dismissed)) {
+    abuse.dismissed = j.dismissed.filter((d) => d && typeof d.fp === 'string' && d.fp).slice(-500).map((d) => ({ fp: d.fp, lastTs: Number(d.lastTs) || 0, ts: Number(d.ts) || Date.now() }));
   }
 }
 loadAbuse();
@@ -1227,8 +1241,9 @@ function callsPayload(limit) {
     ok: true,
     total: callLog.length,
     limit: lim,
-    calls: callLog.slice(-lim).reverse(),
+    calls: callLog.slice(-lim).reverse().map((r) => ({ ...r, ipBlocked: isIpBlocked(r.ip), keyBlocked: isKeyBlocked(r.keyHash), uaLabel: clientLabelFromUa(r.ua) })),
     summary: callSummary(),
+    anomalies: computeAnomalies(),
     abuse: publicAbuse(),
   };
 }
@@ -1462,7 +1477,31 @@ async function handleAdminApi(req, res, u) {
   }
 
   if (req.method === 'GET' && u.pathname === '/admin/api/calls') {
+    const uid = u.searchParams.get('userId') || '';
+    const uname = u.searchParams.get('username') || '';
+    if (uid || uname) {
+      const uAcc = uid ? findAccountById(uid) : findAccountByUsername(uname);
+      if (!uAcc) return sendJson(res, 404, { error: { message: '账号不存在' } });
+      return sendJson(res, 200, adminUserCallsPayload(uAcc, u.searchParams));
+    }
+    const ipQ = (u.searchParams.get('ip') || '').trim();
+    const qQ = (u.searchParams.get('q') || '').trim();
+    const stQ = (u.searchParams.get('status') || 'all').trim();
+    if (ipQ || qQ || stQ !== 'all') {
+      const rows = filterRecentCalls(callLog, { status: stQ, q: qQ, ip: ipQ }).sort((a, b) => b.ts - a.ts);
+      const lim = clampInt(u.searchParams.get('limit'), 300, 1, 1000);
+      const off = clampInt(u.searchParams.get('offset'), 0, 0, 10000000);
+      return sendJson(res, 200, {
+        ok: true, total: rows.length, offset: off, limit: lim,
+        calls: rows.slice(off, off + lim).map((r) => ({ ...r, ipBlocked: isIpBlocked(r.ip), keyBlocked: isKeyBlocked(r.keyHash), uaLabel: clientLabelFromUa(r.ua) })),
+        summary: callSummary(), anomalies: computeAnomalies(), abuse: publicAbuse(),
+      });
+    }
     return sendJson(res, 200, callsPayload(u.searchParams.get('limit')));
+  }
+
+  if (req.method === 'GET' && u.pathname === '/admin/api/anomalies') {
+    return sendJson(res, 200, { ok: true, anomalies: computeAnomalies(), abuse: publicAbuse() });
   }
 
   if (req.method === 'GET' && u.pathname === '/admin/api/accounts') {
@@ -1792,9 +1831,26 @@ async function handleAdminApi(req, res, u) {
 
     if (action === 'abuse/unblock-key') {
       const id = String(body.id || '').trim();
-      abuse.blockedKeys = abuse.blockedKeys.filter((x) => x.id !== id);
+      const kh = String(body.keyHash || body.hash || '').trim().toLowerCase();
+      abuse.blockedKeys = abuse.blockedKeys.filter((x) => !(id && x.id === id) && !(kh && x.hash === kh));
       saveAbuse();
       return sendJson(res, 200, callsPayload(300));
+    }
+
+    if (action === 'anomalies/dismiss') {
+      const fp = String(body.fp || '').trim().slice(0, 160);
+      if (!fp) return sendJson(res, 400, { error: { message: '缺少 fp' } });
+      abuse.dismissed = (abuse.dismissed || []).filter((d) => d.fp !== fp);
+      abuse.dismissed.push({ fp, lastTs: Number(body.lastTs) || Date.now(), ts: Date.now() });
+      if (abuse.dismissed.length > 500) abuse.dismissed.splice(0, abuse.dismissed.length - 500);
+      saveAbuse();
+      return sendJson(res, 200, { ok: true, anomalies: computeAnomalies() });
+    }
+
+    if (action === 'anomalies/restore') {
+      abuse.dismissed = [];
+      saveAbuse();
+      return sendJson(res, 200, { ok: true, anomalies: computeAnomalies() });
     }
 
     return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -1855,6 +1911,33 @@ async function handleAccountApi(req, res, u) {
       total: rows.length, offset, limit,
       pricing: publicPricing(),
     });
+  }
+
+  if (req.method === 'GET' && p === '/account/api/calls') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    if (u.searchParams.get('format') === 'csv') {
+      const all = Array.isArray(user.recentCalls) ? user.recentCalls : [];
+      const daysRaw = u.searchParams.get('days');
+      const days = daysRaw === null || daysRaw === '' ? 30 : Math.max(0, Math.min(3650, Number(daysRaw) || 0));
+      const rows = filterRecentCalls(all, { days, status: u.searchParams.get('status') || 'all', model: u.searchParams.get('model') || '', ip: u.searchParams.get('ip') || '' }).sort((a, b) => b.ts - a.ts);
+      const head = ['时间', '客户端', 'IP地址', '模型', '路径', '输入Token', '输出Token', '总Token', 'HTTP状态', '耗时(ms)', '费用', '密钥掩码', '备注'];
+      const escCsv = (v) => { const t = String(v == null ? '' : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+      const lines = [head.map(escCsv).join(',')];
+      for (const r of rows.slice(0, 1000)) {
+        const t = r.tokens || {};
+        lines.push([
+          new Date(r.ts + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' '),
+          clientLabelFromUa(r.ua), r.ip || '', r.resolvedModel || r.model || '', r.path || '',
+          t.input || 0, t.output || 0, t.total || 0, r.status, r.ms || 0,
+          (Number(r.cost) || 0).toFixed(8).replace(/\.?0+$/, '') || '0', r.keyMask || '', r.error || (r.blocked ? '已拦截' : ''),
+        ].map(escCsv).join(','));
+      }
+      const csv = '\uFEFF' + lines.join('\r\n');
+      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="astra-calls.csv"', ...CORS });
+      return res.end(csv);
+    }
+    return sendJson(res, 200, userCallsPayload(user, u.searchParams, req));
   }
 
   if (req.method !== 'POST') return sendJson(res, 404, { error: { message: 'Not found' } });
@@ -2481,8 +2564,18 @@ async function trySource(source, ctx) {
           clearTimeout(timer);
           return bridged;
         }
+        if (pathname.endsWith('/responses')) {
+          const bridged = await trySourceChatForResponses(source, { payload, req, res, ac });
+          clearTimeout(timer);
+          return bridged;
+        }
         clearTimeout(timer);
         return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}` };
+      }
+      if (pathname.endsWith('/responses') && isResponsesEndpointUnsupported(r.status, text)) {
+        const bridged = await trySourceChatForResponses(source, { payload, req, res, ac });
+        clearTimeout(timer);
+        return bridged;
       }
       // 星驰对非流式 /v1/responses 回 400 upstream_error：改用最新 Codex CLI 身份头 + 强制流式重试
       if (pathname.endsWith('/responses') && errorType === 'upstream_error') {
@@ -2555,6 +2648,11 @@ async function trySource(source, ctx) {
       let errorType = '';
       try { const j = JSON.parse(text); code = (j && j.error && j.error.code) || ''; errorType = (j && j.error && j.error.type) || ''; } catch {}
       // 星驰等站：旧客户端/中转被回 403 client_not_allowed → 用最新 Codex CLI 身份头重试
+      if (isResponsesEndpointUnsupported(r.status, text)) {
+        const bridged = await trySourceChatForResponses(source, { payload, req, res, ac });
+        clearTimeout(timer);
+        return bridged;
+      }
       if (code === 'client_not_allowed' || errorType === 'upstream_error') {
         const retried = await tryResponsesWithCodexIdentity(source, { payload, req, res, ac });
         clearTimeout(timer);
@@ -2574,6 +2672,1114 @@ async function trySource(source, ctx) {
 }
 
 // 统一处理 /v1/* 的防滥用检查、鉴权和请求记录上下文
+// ---------------------------------------------------------------- 账号级调用/IP 留存与异常检测
+
+const USER_RECENT_CALLS_MAX = 300;
+
+function clientLabelFromUa(ua) {
+  const s = String(ua || '').toLowerCase();
+  if (!s) return '未知客户端';
+  if (s.includes('codex')) return 'Codex CLI';
+  if (s.includes('claude-cli') || s.includes('claude code')) return 'Claude Code';
+  if (s.includes('opencode')) return 'OpenCode';
+  if (s.includes('cursor')) return 'Cursor';
+  if (s.includes('continue')) return 'Continue';
+  if (s.includes('cherry')) return 'Cherry Studio';
+  if (s.includes('cline')) return 'Cline';
+  if (s.includes('openai/python') || s.includes('python-httpx')) return 'OpenAI Python SDK';
+  if (s.includes('openai/js') || s.includes('undici') || s.includes('node-fetch')) return 'OpenAI Node.js';
+  if (s.includes('curl')) return 'cURL';
+  if (s.includes('mozilla/')) return '网页浏览器';
+  return String(ua).slice(0, 32);
+}
+
+function peekAccountByRawKey(rawKey) {
+  const key = String(rawKey || '').trim();
+  if (!key) return null;
+  const h = sha256Full(key);
+  for (const u of accounts.users) {
+    for (const k of (u.keys || [])) {
+      if (k && k.hash && safeEq(k.hash, h)) return { user: u, key: k };
+    }
+  }
+  return null;
+}
+
+function recentCallEntry(item) {
+  return {
+    id: item.id, ts: item.ts, method: item.method || 'POST', path: item.path || '', status: item.status, ok: item.ok,
+    ms: item.ms || 0, ip: item.ip || '', model: item.model || '', resolvedModel: item.resolvedModel || '',
+    source: item.source || '', keyId: item.keyId || '', keyMask: item.keyMask || '', keyHash: item.keyHash || '',
+    stream: !!item.stream, tokens: item.tokens || { input: 0, output: 0, total: 0 },
+    cost: Number(item.cost) || 0, currency: item.currency || 'CNY',
+    error: item.error || '', blocked: !!item.blocked, rateLimited: !!item.rateLimited, auth: !!item.auth,
+    ua: String(item.ua || '').slice(0, 120),
+  };
+}
+
+function backfillRecentCallsFromLog() {
+  let changed = false;
+  for (const u of accounts.users) {
+    if (!u || typeof u !== 'object') continue;
+    if (Array.isArray(u.recentCalls) && u.recentCalls.length) continue;
+    u.recentCalls = [];
+    for (const r of callLog) {
+      if (r && r.userId === u.id) u.recentCalls.push(recentCallEntry(r));
+    }
+    if (u.recentCalls.length) {
+      u.recentCalls = u.recentCalls.slice(-USER_RECENT_CALLS_MAX);
+      changed = true;
+    }
+  }
+  if (changed) saveAccountsSoon();
+}
+
+function filterRecentCalls(list, opts) {
+  const o = opts || {};
+  const now = Date.now();
+  const days = Number(o.days) || 0;
+  const st = String(o.status || 'all');
+  const model = String(o.model || '').trim().toLowerCase();
+  const ip = String(o.ip || '').trim().toLowerCase();
+  const q = String(o.q || '').trim().toLowerCase();
+  return (Array.isArray(list) ? list : []).filter((r) => {
+    if (!r) return false;
+    if (days > 0 && Number(r.ts || 0) < now - days * 86400000) return false;
+    const code = Number(r.status) || 0;
+    if (st === 'ok' && !(code >= 200 && code < 300)) return false;
+    if (st === 'fail' && code >= 200 && code < 300) return false;
+    if (st === 'rate' && !(code === 429 || r.rateLimited)) return false;
+    if (st === 'blocked' && !(code === 403 || r.blocked)) return false;
+    if (model && !(String(r.model || '') + ' ' + String(r.resolvedModel || '')).toLowerCase().includes(model)) return false;
+    if (ip && !String(r.ip || '').toLowerCase().includes(ip)) return false;
+    if (q) {
+      const hay = [r.id, r.model, r.resolvedModel, r.source, r.path, r.error, r.ip, r.keyMask, r.username, r.ua, r.status].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function summarizeRecentList(list) {
+  let ok = 0, rateLimited = 0, blocked = 0, cost = 0, tokens = 0, lastIp = '', lastTs = 0;
+  const ips = new Set();
+  for (const r of (list || [])) {
+    if (!r) continue;
+    const code = Number(r.status) || 0;
+    if (code >= 200 && code < 300) ok++;
+    if (r.rateLimited || code === 429) rateLimited++;
+    if (r.blocked || code === 403) blocked++;
+    cost += Number(r.cost) || 0;
+    if (r.tokens && Number(r.tokens.total) > 0) tokens += Number(r.tokens.total);
+    if (r.ip) ips.add(r.ip);
+    if (Number(r.ts || 0) > lastTs) { lastTs = Number(r.ts); lastIp = r.ip || ''; }
+  }
+  return {
+    total: (list || []).length, ok, fail: Math.max(0, (list || []).length - ok),
+    rateLimited, blocked, uniqueIps: ips.size, lastIp, lastTs,
+    cost: round8(cost), tokens,
+  };
+}
+
+function aggregateIpsFromCalls(list, currentIp) {
+  const map = new Map();
+  for (const r of (list || [])) {
+    if (!r || !r.ip) continue;
+    let it = map.get(r.ip);
+    if (!it) {
+      it = { ip: r.ip, count: 0, okCount: 0, firstSeen: r.ts, lastSeen: r.ts, models: new Set(), keyMasks: new Set(), blocked: isIpBlocked(r.ip), isCurrent: r.ip === currentIp };
+      map.set(r.ip, it);
+    }
+    it.count++;
+    if (r.status >= 200 && r.status < 300) it.okCount++;
+    if (r.ts < it.firstSeen) it.firstSeen = r.ts;
+    if (r.ts > it.lastSeen) it.lastSeen = r.ts;
+    if (r.model) it.models.add(r.model);
+    if (r.keyMask) it.keyMasks.add(r.keyMask);
+    if (r.ip === currentIp) it.isCurrent = true;
+  }
+  return [...map.values()]
+    .map((x) => ({ ip: x.ip, count: x.count, okCount: x.okCount, firstSeen: x.firstSeen, lastSeen: x.lastSeen, models: [...x.models].slice(0, 6), keyMasks: [...x.keyMasks].slice(0, 4), blocked: x.blocked, isCurrent: x.isCurrent }))
+    .sort((a, b) => b.count - a.count || b.lastSeen - a.lastSeen);
+}
+
+function userCallsPayload(user, sp, req) {
+  const all = Array.isArray(user.recentCalls) ? user.recentCalls : [];
+  const daysRaw = sp.get('days');
+  const days = daysRaw === null || daysRaw === '' ? 7 : Math.max(0, Math.min(3650, Number(daysRaw) || 0));
+  const opts = { days, status: sp.get('status') || 'all', model: sp.get('model') || '', ip: sp.get('ip') || '', q: sp.get('q') || '' };
+  const filtered = filterRecentCalls(all, opts).sort((a, b) => b.ts - a.ts);
+  const limit = clampInt(sp.get('limit'), 30, 1, 200);
+  const offset = clampInt(sp.get('offset'), 0, 0, 10000000);
+  const myIp = getClientIp(req || {});
+  const periodAll = filterRecentCalls(all, { days });
+  const summary = summarizeRecentList(periodAll);
+  const ips = aggregateIpsFromCalls(periodAll, myIp).slice(0, 40);
+  const records = filtered.slice(offset, offset + limit).map((r) => {
+    const pub = {};
+    for (const k of Object.keys(r)) if (k !== 'keyHash') pub[k] = r[k];
+    pub.ipBlocked = isIpBlocked(r.ip);
+    pub.uaLabel = clientLabelFromUa(r.ua);
+    return pub;
+  });
+  return {
+    ok: true, total: filtered.length, offset, limit, days,
+    currentIp: myIp,
+    currency: (config.pricing && config.pricing.currency) || 'CNY',
+    currencySymbol: currencySymbol((config.pricing && config.pricing.currency) || 'CNY'),
+    summary, ips, records,
+  };
+}
+
+function keyHashForAccountKey(user, keyIdVal) {
+  const list = user.recentCalls || [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].keyId === keyIdVal && list[i].keyHash) return list[i].keyHash;
+  }
+  return '';
+}
+
+function adminUserCallsPayload(user, sp) {
+  const all = Array.isArray(user.recentCalls) ? user.recentCalls : [];
+  const days = Math.max(0, Math.min(3650, Number(sp.get('days')) || 0));
+  const opts = { days, status: sp.get('status') || 'all', model: sp.get('model') || '', ip: sp.get('ip') || '', q: sp.get('q') || '' };
+  const filtered = filterRecentCalls(all, opts).sort((a, b) => b.ts - a.ts);
+  const limit = clampInt(sp.get('limit'), 100, 1, 1000);
+  const offset = clampInt(sp.get('offset'), 0, 0, 10000000);
+  const periodAll = filterRecentCalls(all, { days });
+  const page = filtered.slice(offset, offset + limit).map((r) => ({ ...r, ipBlocked: isIpBlocked(r.ip), keyBlocked: isKeyBlocked(r.keyHash), uaLabel: clientLabelFromUa(r.ua) }));
+  const keys = (user.keys || []).filter((k) => !k.revokedAt).map((k) => {
+    const kh = keyHashForAccountKey(user, k.id);
+    return { id: k.id, name: k.name, mask: k.mask, lastUsedAt: k.lastUsedAt || 0, lastUsedIp: k.lastUsedIp || '', keyHash: kh, keyBlocked: kh ? isKeyBlocked(kh) : false };
+  });
+  return {
+    ok: true,
+    total: filtered.length,
+    offset, limit,
+    calls: page,
+    ips: aggregateIpsFromCalls(periodAll).slice(0, 60),
+    summary: callSummary(),
+    periodSummary: summarizeRecentList(periodAll),
+    account: {
+      id: user.id, username: user.username, status: user.status,
+      createdAt: user.createdAt, lastLoginAt: user.lastLoginAt || 0,
+      keys,
+      summary: summarizeRecentList(periodAll),
+      allSummary: summarizeRecentList(all),
+      allIpsCount: aggregateIpsFromCalls(all).length,
+    },
+    anomalies: computeAnomalies(),
+    abuse: publicAbuse(),
+  };
+}
+
+// ---------------------------------------------------------------- 异常检测（基于近期调用流水与账单规则计算）
+
+function getDismissedMap() {
+  const now = Date.now();
+  const map = new Map();
+  for (const d of (abuse.dismissed || [])) if (d && d.fp && now - (Number(d.ts) || 0) < 7 * 86400000) map.set(d.fp, Number(d.lastTs) || 0);
+  return map;
+}
+
+function computeAnomalies() {
+  const now = Date.now();
+  const w10 = now - 10 * 60000, w15 = now - 15 * 60000, w30 = now - 30 * 60000, w1h = now - 3600000, w24h = now - 86400000;
+  const dismissed = getDismissedMap();
+  const raw = [];
+  const push = (o) => raw.push(o);
+
+  const groupBy = (items, keyFn) => {
+    const m = new Map();
+    for (const r of items) {
+      const k = keyFn(r);
+      if (!k) continue;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(r);
+    }
+    return m;
+  };
+  const last10 = callLog.filter((r) => r && r.ts >= w10);
+  const last15 = callLog.filter((r) => r && r.ts >= w15);
+  const last30 = callLog.filter((r) => r && r.ts >= w30);
+
+  // 1. 10 分钟内单 IP 401 鉴权失败 >= 12 次：疑似爆破/盗刷密钥扫描
+  for (const [ip, arr] of groupBy(last10.filter((r) => Number(r.status) === 401 && !r.blocked), (r) => r.ip || '')) {
+    if (arr.length < 12) continue;
+    const last = arr[arr.length - 1];
+    push({
+      rule: 'auth_bruteforce', severity: 'high', title: '疑似密钥爆破 / 恶意扫描',
+      detail: 'IP ' + ip + ' 近 10 分钟产生 ' + arr.length + ' 次无效密钥(401)请求',
+      entity: { ip, userId: last.userId || '', username: last.username || '' },
+      count: arr.length, lastTs: last.ts, windowMin: 10, targetLabel: ip,
+      actions: [
+        { action: 'block-ip', label: '封禁此 IP', value: ip, style: 'danger' },
+      ],
+    });
+  }
+
+  // 2. 10 分钟内频繁触发 429 限流 >= 8 次
+  for (const [gk, arr] of groupBy(last10.filter((r) => r.rateLimited || Number(r.status) === 429), (r) => r.userId || r.keyHash || r.ip || '')) {
+    if (arr.length < 8) continue;
+    const last = arr[arr.length - 1];
+    const who = last.username ? ('账号 @' + last.username) : (last.keyMask || 'IP ' + (last.ip || ''));
+    push({
+      rule: 'rate_limit_abuse', severity: 'medium', title: '频繁触发限流（疑似超频脚本）',
+      detail: who + ' 近 10 分钟触发限流 429 达 ' + arr.length + ' 次',
+      entity: { userId: last.userId || '', username: last.username || '', ip: last.ip || '', keyHash: last.keyHash || '', keyMask: last.keyMask || '' },
+      count: arr.length, lastTs: last.ts, windowMin: 10, targetLabel: who,
+      actions: [
+        ...(last.userId ? [{ action: 'view-account', label: '查看账号调用', value: last.userId }] : []),
+        ...(last.keyHash && !isKeyBlocked(last.keyHash) ? [{ action: 'block-key', label: '封禁此 Key', value: last.keyHash, mask: last.keyMask || '', style: 'danger' }] : []),
+        ...(last.ip && !isIpBlocked(last.ip) ? [{ action: 'block-ip', label: '封禁来源 IP', value: last.ip }] : []),
+        ...(last.userId ? [{ action: 'disable-user', label: '停用账号', value: last.userId, style: 'danger' }] : []),
+      ],
+    });
+  }
+
+  // 3. 30 分钟内同一账号从 >= 5 个不同 IP 发起有效请求：密钥疑似被分享/泄露
+  for (const [userId, arr] of groupBy(last30.filter((r) => r.userId && r.auth !== false && Number(r.status) !== 401 && Number(r.status) !== 403), (r) => r.userId)) {
+    const ipSet = new Set(arr.map((r) => r.ip).filter(Boolean));
+    if (ipSet.size < 5) continue;
+    const last = arr[arr.length - 1];
+    const ipList = [...ipSet].slice(0, 8);
+    push({
+      rule: 'multi_ip', severity: 'medium', title: '单账号短时多 IP 使用（疑似密钥外泄或共享）',
+      detail: '@' + last.username + ' 近 30 分钟从 ' + ipSet.size + ' 个不同 IP 发起请求（如 ' + ipList.slice(0, 4).join('、') + '）',
+      entity: { userId, username: last.username || '', ips: ipList },
+      count: ipSet.size, lastTs: last.ts, windowMin: 30, targetLabel: '@' + last.username,
+      actions: [
+        { action: 'view-account', label: '查看并封禁具体 IP', value: userId, style: 'primary' },
+        { action: 'disable-user', label: '停用账号', value: userId, style: 'danger' },
+      ],
+    });
+  }
+
+  // 4. 15 分钟内单账号非鉴权类请求错误率 >= 70% 且样本 >= 15：脚本参数错误或疯狂重试
+  for (const [userId, arr] of groupBy(last15.filter((r) => r.userId), (r) => r.userId)) {
+    const err = arr.filter((r) => { const c = Number(r.status) || 0; return c >= 400 && c !== 401 && c !== 403 && c !== 429; });
+    if (arr.length < 15 || err.length / arr.length < 0.7) continue;
+    const last = arr[arr.length - 1];
+    push({
+      rule: 'high_error_rate', severity: 'low', title: '账号调用错误率异常偏高',
+      detail: '@' + last.username + ' 近 15 分钟 ' + arr.length + ' 次请求中 ' + err.length + ' 次失败（错误率 ' + Math.round(err.length / arr.length * 100) + '%），疑似异常重试或配置错误',
+      entity: { userId, username: last.username || '' },
+      count: err.length, lastTs: last.ts, windowMin: 15, targetLabel: '@' + last.username,
+      actions: [
+        { action: 'view-account', label: '查看失败详情', value: userId, style: 'primary' },
+        { action: 'disable-user', label: '临时停用账号', value: userId, style: 'danger' },
+      ],
+    });
+  }
+
+  // 5. 费用突增：近 1 小时消费 >= 20 元，或 >= 5 元且超过前 23 小时均值的 8 倍
+  const hourLedger = ledger.filter((r) => r && r.userId && r.ts >= w24h && r.ts <= now && Number(r.status) >= 200 && Number(r.status) < 300);
+  for (const [userId, arr] of groupBy(hourLedger, (r) => r.userId)) {
+    const c1h = arr.filter((r) => r.ts >= w1h).reduce((s, r) => s + (Number(r.cost) || 0), 0);
+    const cPrev = arr.filter((r) => r.ts < w1h).reduce((s, r) => s + (Number(r.cost) || 0), 0);
+    const avgPrev = cPrev / 23;
+    if (!(c1h >= 20 || (c1h >= 5 && avgPrev > 0 && c1h > avgPrev * 8))) continue;
+    const u = findAccountById(userId);
+    const curSym = currencySymbol((config.pricing && config.pricing.currency) || 'CNY');
+    push({
+      rule: 'cost_surge', severity: 'medium', title: '账号费用消耗突然激增',
+      detail: '@' + (u ? u.username : userId) + ' 近 1 小时费用 ' + curSym + c1h.toFixed(4) + (avgPrev > 0 ? '（前 23 小时均值 ' + curSym + avgPrev.toFixed(4) + '/小时）' : ''),
+      entity: { userId, username: u ? u.username : '' },
+      count: Math.round(c1h * 100) / 100, lastTs: arr[arr.length - 1].ts, windowMin: 60, targetLabel: '@' + (u ? u.username : userId),
+      actions: [
+        { action: 'view-account', label: '查看账号明细', value: userId, style: 'primary' },
+        { action: 'disable-user', label: '停用账号止损', value: userId, style: 'danger' },
+      ],
+    });
+  }
+
+  // 6. 已被封禁来源在 10 分钟内仍重试 >= 5 次
+  for (const [ip, arr] of groupBy(last10.filter((r) => r.blocked || (Number(r.status) === 403 && /blocked/i.test(String(r.error || '')))), (r) => r.ip || '')) {
+    if (arr.length < 5) continue;
+    const last = arr[arr.length - 1];
+    push({
+      rule: 'blocked_retry', severity: 'low', title: '已封禁 IP 仍在持续重试请求',
+      detail: 'IP ' + ip + ' 已被封禁，近 10 分钟仍发起 ' + arr.length + ' 次请求（均被拦截）',
+      entity: { ip, userId: last.userId || '', username: last.username || '' },
+      count: arr.length, lastTs: last.ts, windowMin: 10, targetLabel: ip,
+      actions: [
+        { action: 'view-ip', label: '筛选该 IP 记录', value: ip },
+      ],
+    });
+  }
+
+  const sevRank = { high: 0, medium: 1, low: 2 };
+  const visible = raw
+    .filter((a) => {
+      a.fp = a.rule + ':' + (a.entity.userId || a.entity.ip || a.entity.keyHash || a.targetLabel);
+      const d = dismissed.get(a.fp);
+      return !(d != null && d >= a.lastTs);
+    })
+    .sort((a, b) => (sevRank[a.severity] - sevRank[b.severity]) || (b.lastTs - a.lastTs))
+    .slice(0, 60);
+
+  return {
+    items: visible,
+    summary: {
+      total: visible.length,
+      high: visible.filter((x) => x.severity === 'high').length,
+      medium: visible.filter((x) => x.severity === 'medium').length,
+      low: visible.filter((x) => x.severity === 'low').length,
+      ignored: (abuse.dismissed || []).length,
+    },
+    rules: [
+      '密钥爆破：同一 IP 10 分钟内 ≥12 次 401（高危）',
+      '超频限流：同一账号/Key/IP 10 分钟内 ≥8 次触发 429 限流（中危）',
+      '密钥共享：同一账号 30 分钟内来自 ≥5 个不同 IP（中危）',
+      '费用激增：近 1 小时消费 ≥20 元，或 ≥5 元且超过去均值的 8 倍（中危）',
+      '错误率异常：同一账号 15 分钟内请求 ≥15 次且非鉴权错误率 ≥70%（低危）',
+      '封禁后重试：已被封禁 IP 10 分钟内仍重试 ≥5 次（低危）',
+    ],
+  };
+}
+
+// ---------------------------------------------------------------- Responses API <-> Chat Completions 双向桥接
+// Codex CLI 默认走 OpenAI Responses API（/v1/responses，SSE 事件流）。
+// 部分上游只开放 /v1/chat/completions（或没有 /responses 路由返回 404/405/400），
+// 这里把 Codex 发来的 Responses 请求翻译成 Chat 请求，并把 Chat JSON / SSE 翻译成标准 Responses 事件。
+
+function isResponsesEndpointUnsupported(status, text) {
+  const code = Number(status) || 0;
+  if (code === 404 || code === 405) return true;
+  if (![400, 422, 501].includes(code)) return false;
+  const s = String(text || '');
+  return /\/v1\/responses|responses[\s\S]{0,40}(unsupported|not support|not supported|disabled|not found|not exist|unknown)|endpoint_disabled|responses_disabled|不支持[\s\S]{0,10}responses|responses[\s\S]{0,10}(未开放|不支持|不存在)/i.test(s);
+}
+
+function responsesPartToChatPart(p) {
+  if (typeof p === 'string') return { type: 'text', text: p };
+  if (!p || typeof p !== 'object') return null;
+  if (p.type === 'input_text' || p.type === 'output_text' || p.type === 'text') return { type: 'text', text: String(p.text || '') };
+  if (p.type === 'input_image' && p.image_url) return { type: 'image_url', image_url: { url: String(p.image_url) } };
+  return null;
+}
+
+function responsesContentToChatContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content == null ? '' : String(content);
+  const parts = content.map(responsesPartToChatPart).filter(Boolean);
+  if (!parts.length) return '';
+  const hasImage = parts.some((p) => p.type === 'image_url');
+  if (!hasImage) return parts.map((p) => p.text || '').join('');
+  return parts;
+}
+
+function responsesInputToChatMessages(payload) {
+  const messages = [];
+  if (typeof payload.instructions === 'string' && payload.instructions.trim()) {
+    messages.push({ role: 'system', content: payload.instructions });
+  }
+  const input = payload.input;
+  if (typeof input === 'string') {
+    messages.push({ role: 'user', content: input });
+    return messages;
+  }
+  if (!Array.isArray(input)) {
+    if (payload.prompt && typeof payload.prompt === 'object') {
+      const pv = payload.prompt.variables && payload.prompt.variables.input;
+      if (pv) messages.push({ role: 'user', content: String(pv) });
+    }
+    return messages;
+  }
+  let pendingToolCalls = [];
+  const flushTools = () => {
+    if (!pendingToolCalls.length) return;
+    messages.push({ role: 'assistant', content: null, tool_calls: pendingToolCalls });
+    pendingToolCalls = [];
+  };
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const type = item.type || (item.role ? 'message' : '');
+    if (type === 'message') {
+      flushTools();
+      let role = String(item.role || 'user');
+      if (role === 'developer') role = 'system';
+      if (!['system', 'user', 'assistant'].includes(role)) role = 'user';
+      const content = responsesContentToChatContent(item.content);
+      if (content !== '' || role === 'assistant') messages.push({ role, content });
+    } else if (type === 'function_call') {
+      pendingToolCalls.push({
+        id: String(item.call_id || item.id || ('call_' + pendingToolCalls.length)),
+        type: 'function',
+        function: { name: String(item.name || ''), arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}) },
+      });
+    } else if (type === 'function_call_output') {
+      flushTools();
+      const outVal = item.output;
+      const text = typeof outVal === 'string' ? outVal : (Array.isArray(outVal) ? (responsesContentToChatContent(outVal) instanceof Array ? outVal.map((x) => x.text || '').join('') : responsesContentToChatContent(outVal)) : JSON.stringify(outVal == null ? '' : outVal));
+      messages.push({ role: 'tool', tool_call_id: String(item.call_id || ''), content: text });
+    }
+    // reasoning / compaction 等内部项不转发给 chat 上游
+  }
+  flushTools();
+  return messages;
+}
+
+function responsesToolsToChatTools(tools) {
+  if (!Array.isArray(tools)) return [];
+  const out = [];
+  for (const t of tools) {
+    if (!t || typeof t !== 'object') continue;
+    if (t.type === 'function' || (!t.type && t.name)) {
+      const src = t.function && typeof t.function === 'object' ? t.function : t;
+      const fn = {
+        name: String(src.name || t.name || ''),
+        description: String(src.description || ''),
+        parameters: src.parameters && typeof src.parameters === 'object' ? src.parameters : { type: 'object', properties: {} },
+      };
+      if (!fn.name) continue;
+      out.push({ type: 'function', function: fn });
+    }
+  }
+  return out;
+}
+
+function responsesToChatPayload(payload, modelName) {
+  const isStream = payload.stream === true;
+  const out = {
+    model: modelName || payload.model,
+    messages: responsesInputToChatMessages(payload),
+    stream: isStream,
+  };
+  if (isStream) out.stream_options = { include_usage: true };
+  const tools = responsesToolsToChatTools(payload.tools);
+  if (tools.length) out.tools = tools;
+  if (payload.tool_choice != null) {
+    const tc = payload.tool_choice;
+    if (typeof tc === 'string' && ['auto', 'none', 'required'].includes(tc)) out.tool_choice = tc;
+    else if (tc && tc.type === 'function' && (tc.name || (tc.function && tc.function.name))) out.tool_choice = { type: 'function', function: { name: tc.name || tc.function.name } };
+  }
+  if (out.tool_choice && tools.length && payload.parallel_tool_calls != null) out.parallel_tool_calls = !!payload.parallel_tool_calls;
+  if (payload.max_output_tokens != null) out.max_tokens = Number(payload.max_output_tokens);
+  else if (payload.max_tokens != null) out.max_tokens = Number(payload.max_tokens);
+  if (payload.temperature != null) out.temperature = payload.temperature;
+  if (payload.top_p != null) out.top_p = payload.top_p;
+  if (payload.text && payload.text.format && payload.text.format.type === 'json_object') out.response_format = { type: 'json_object' };
+  return out;
+}
+
+function responsesUsageFromChat(u) {
+  if (!u || typeof u !== 'object') return undefined;
+  const input = Number(u.prompt_tokens != null ? u.prompt_tokens : (u.input_tokens || 0)) || 0;
+  const output = Number(u.completion_tokens != null ? u.completion_tokens : (u.output_tokens || 0)) || 0;
+  return {
+    input_tokens: input, output_tokens: output, total_tokens: Number(u.total_tokens) || (input + output),
+    input_tokens_details: { cached_tokens: (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || 0 },
+    output_tokens_details: { reasoning_tokens: (u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || 0 },
+  };
+}
+
+function chatJsonToResponsesObj(chat, fallbackModel, overrides) {
+  const o = overrides || {};
+  const choices = Array.isArray(chat && chat.choices) ? chat.choices : [];
+  const msg = (choices[0] && choices[0].message) || { role: 'assistant', content: '' };
+  const text = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content.map((p) => (p && p.text) || '').join('') : '');
+  const output = [];
+  if (text || !Array.isArray(msg.tool_calls) || !msg.tool_calls.length) {
+    output.push({
+      type: 'message', id: 'msg_' + crypto.randomBytes(8).toString('hex'), role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text, annotations: [] }],
+    });
+  }
+  if (Array.isArray(msg.tool_calls)) {
+    for (const tc of msg.tool_calls) {
+      if (!tc) continue;
+      const fn = tc.function || {};
+      output.push({
+        type: 'function_call', id: tc.id || ('fc_' + crypto.randomBytes(6).toString('hex')),
+        call_id: tc.id || ('call_' + crypto.randomBytes(6).toString('hex')),
+        name: String(fn.name || ''), arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments || {}),
+        status: 'completed',
+      });
+    }
+  }
+  return {
+    id: o.id || ('resp_' + crypto.randomBytes(12).toString('hex')),
+    object: 'response',
+    created_at: Number(chat.created || o.created || Math.floor(Date.now() / 1000)),
+    status: o.status || 'completed',
+    model: chat.model || o.model || fallbackModel || '',
+    output_text: text,
+    parallel_tool_calls: true,
+    tool_choice: 'auto',
+    tools: [],
+    store: false,
+    output,
+    ...(responsesUsageFromChat(chat.usage) ? { usage: responsesUsageFromChat(chat.usage) } : {}),
+  };
+}
+
+function sseLineEventsFromChunk(state, chunkStr, cb) {
+  state.buf += chunkStr;
+  const lines = state.buf.split(/\r?\n/);
+  state.buf = lines.pop();
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') { if (data === '[DONE]') cb('__done__', null); continue; }
+    try { const j = JSON.parse(data); cb(j.type || 'chunk', j); } catch {}
+  }
+}
+
+async function pipeChatStreamAsResponsesSSE(upstreamBody, res, fallbackModel) {
+  const decoder = new TextDecoder('utf-8');
+  const st = { buf: '' };
+  let headersSent = false;
+  let id = 'resp_' + crypto.randomBytes(12).toString('hex');
+  let created = Math.floor(Date.now() / 1000);
+  let model = fallbackModel || '';
+  let seq = 0;
+  let textStarted = false;
+  let textDone = false;
+  let textBuf = '';
+  let usage = null;
+  let finishReason = 'stop';
+  const toolMap = new Map();
+  const msgId = 'msg_' + crypto.randomBytes(8).toString('hex');
+
+  const emit = (type, payloadObj) => {
+    if (res.writableEnded) return;
+    if (!headersSent) {
+      headersSent = true;
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no', ...CORS });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    }
+    const data = { type, sequence_number: seq++, ...payloadObj };
+    res.write('event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n');
+  };
+  const ensureCreated = () => {
+    emit('response.created', { response: { id, object: 'response', created_at: created, status: 'in_progress', model, output: [] } });
+  };
+  const ensureTextStart = () => {
+    ensureCreated();
+    if (!textStarted) {
+      textStarted = true;
+      emit('response.output_item.added', { output_index: 0, item: { type: 'message', id: msgId, role: 'assistant', status: 'in_progress', content: [] } });
+      emit('response.content_part.added', { item_id: msgId, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
+    }
+  };
+  const finishAll = () => {
+    ensureCreated();
+    const output = [];
+    if (textStarted && !textDone) {
+      textDone = true;
+      const part = { type: 'output_text', text: textBuf, annotations: [] };
+      emit('response.output_text.done', { item_id: msgId, output_index: 0, content_index: 0, text: textBuf });
+      emit('response.content_part.done', { item_id: msgId, output_index: 0, content_index: 0, part });
+      const item = { type: 'message', id: msgId, role: 'assistant', status: 'completed', content: [part] };
+      emit('response.output_item.done', { output_index: 0, item });
+    }
+    if (textBuf || !toolMap.size) {
+      output.push({ type: 'message', id: msgId, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: textBuf, annotations: [] }] });
+    }
+    let outIdx = output.length;
+    for (const tc of [...toolMap.values()].sort((a, b) => a.idx - b.idx)) {
+      const item = { type: 'function_call', id: tc.id || ('fc_' + crypto.randomBytes(6).toString('hex')), call_id: tc.id || ('call_' + crypto.randomBytes(6).toString('hex')), name: tc.name || '', arguments: tc.arguments || '{}', status: 'completed' };
+      const itemOutIdx = outIdx++;
+      emit('response.output_item.added', { output_index: itemOutIdx, item: { ...item, arguments: '' } });
+      if (item.arguments) emit('response.function_call_arguments.delta', { item_id: item.id, output_index: itemOutIdx, delta: item.arguments });
+      emit('response.function_call_arguments.done', { item_id: item.id, output_index: itemOutIdx, arguments: item.arguments });
+      emit('response.output_item.done', { output_index: itemOutIdx, item });
+      output.push(item);
+    }
+    const finalResp = {
+      id, object: 'response', created_at: created, status: 'completed', model,
+      output_text: textBuf, parallel_tool_calls: true, tool_choice: 'auto', tools: [], store: false, output,
+      ...(responsesUsageFromChat(usage) ? { usage: responsesUsageFromChat(usage) } : {}),
+    };
+    emit('response.completed', { response: finalResp });
+  };
+
+  let doneFlag = false;
+  try {
+    if (upstreamBody) {
+      for await (const chunk of upstreamBody) {
+        if (res.writableEnded) break;
+        sseLineEventsFromChunk(st, decoder.decode(chunk, { stream: true }), (type, j) => {
+          if (type === '__done__') { doneFlag = true; return; }
+          if (!j) return;
+          if (j.id && String(j.id).length > 0 && !headersSent) id = 'resp_' + crypto.createHash('sha256').update(String(j.id)).digest('hex').slice(0, 24);
+          if (j.created && !headersSent) created = Number(j.created) || created;
+          if (j.model && !headersSent) model = String(j.model);
+          if (j.error) { finishReason = 'stop'; return; }
+          if (j.usage) usage = j.usage;
+          const ch = Array.isArray(j.choices) ? j.choices[0] : null;
+          if (!ch) return;
+          if (ch.finish_reason) finishReason = ch.finish_reason;
+          const d = ch.delta || {};
+          const content = typeof d.content === 'string' ? d.content : '';
+          if (content) { ensureTextStart(); textBuf += content; emit('response.output_text.delta', { item_id: msgId, output_index: 0, content_index: 0, delta: content }); }
+          if (Array.isArray(d.tool_calls)) {
+            for (const tc of d.tool_calls) {
+              if (!tc) continue;
+              const idx = tc.index != null ? Number(tc.index) : toolMap.size;
+              let cur = toolMap.get(idx);
+              if (!cur) { cur = { idx, id: '', name: '', arguments: '' }; toolMap.set(idx, cur); }
+              if (tc.id) cur.id = String(tc.id);
+              if (tc.function && tc.function.name) cur.name += String(tc.function.name);
+              if (tc.function && typeof tc.function.arguments === 'string') cur.arguments += tc.function.arguments;
+            }
+          }
+        });
+        if (doneFlag) break;
+      }
+      decoder.decode();
+      finishAll();
+    } else {
+      finishAll();
+    }
+  } catch (e) {
+    if (res.writableEnded) return { usage: usageFromObj(usage), aborted: true };
+    if (!headersSent) throw e;
+    emit('response.failed', { response: { id, object: 'response', created_at: created, status: 'failed', model, output: [], error: { code: 'upstream_stream_error', message: String((e && e.message) || e).slice(0, 200) } } });
+  } finally {
+    try { res.end(); } catch {}
+  }
+  const u = usageFromObj(usage);
+  return { usage: u, tokens: u, model, streamed: true };
+}
+
+async function trySourceChatForResponses(source, ctx) {
+  const { payload, req, res, ac } = ctx;
+  const started = Date.now();
+  const chatPayload = responsesToChatPayload(payload, source.model || payload.model);
+  const url = joinUpstreamUrl(source.baseUrl, '/v1/chat/completions', '');
+  const headers = {
+    'content-type': 'application/json',
+    accept: chatPayload.stream ? 'text/event-stream, application/json' : 'application/json',
+  };
+  const ua = String((req.headers && req.headers['user-agent']) || '');
+  if (ua) headers['user-agent'] = ua;
+  Object.assign(headers, sourceHeaders(source));
+  if (source.apiKey) headers.authorization = 'Bearer ' + source.apiKey;
+
+  const doFetch = (p) => fetch(url, { method: 'POST', headers, body: JSON.stringify(p), signal: ac.signal });
+  let r = await doFetch(chatPayload);
+  if (r.status === 400) {
+    const peek = await r.clone().text().catch(() => '');
+    if (chatPayload.stream_options && /stream_options|include_usage/i.test(peek)) {
+      const p2 = { ...chatPayload };
+      delete p2.stream_options;
+      r = await doFetch(p2);
+    } else if (chatPayload.max_tokens != null && /max_tokens/i.test(peek) && /max_completion_tokens/i.test(peek)) {
+      const p2 = { ...chatPayload, max_completion_tokens: chatPayload.max_tokens };
+      delete p2.max_tokens;
+      r = await doFetch(p2);
+    }
+  }
+
+  const ct = (r.headers.get('content-type') || '').toLowerCase();
+  const isClientStream = payload.stream === true;
+  if (r.status >= 200 && r.status < 300) {
+    if (ct.includes('text/event-stream') && isClientStream) {
+      const out = await pipeChatStreamAsResponsesSSE(r.body, res, payload.model);
+      if (out.aborted) return { done: true, streamed: true, ms: Date.now() - started, note: 'chat->responses client closed' };
+      return { done: true, streamed: true, ms: Date.now() - started, note: 'chat->responses bridge stream', usage: out.usage };
+    }
+    // 非流式客户端：直接拿 JSON（若上游意外回 SSE 则汇总后转 Responses JSON）
+    if (ct.includes('text/event-stream')) {
+      const txt = await r.text();
+      const msg = { role: 'assistant', content: '' };
+      const toolMap = new Map();
+      let usage = null, model = payload.model, created = Math.floor(Date.now() / 1000);
+      for (const line of txt.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const d = t.slice(5).trim();
+        if (!d || d === '[DONE]') continue;
+        try {
+          const j = JSON.parse(d);
+          if (j.model) model = j.model;
+          if (j.created) created = j.created;
+          if (j.usage) usage = j.usage;
+          const ch = Array.isArray(j.choices) ? j.choices[0] : null;
+          if (!ch || !ch.delta) continue;
+          if (ch.delta.content) msg.content += ch.delta.content;
+          for (const tc of (ch.delta.tool_calls || [])) {
+            const i = tc.index != null ? tc.index : 0;
+            if (!toolMap.has(i)) toolMap.set(i, { id: '', function: { name: '', arguments: '' } });
+            const o = toolMap.get(i);
+            if (tc.id) o.id = tc.id;
+            if (tc.function && tc.function.name) o.function.name += tc.function.name;
+            if (tc.function && tc.function.arguments) o.function.arguments += tc.function.arguments;
+          }
+        } catch {}
+      }
+      if (toolMap.size) msg.tool_calls = [...toolMap.values()];
+      const obj = chatJsonToResponsesObj({ created, model, choices: [{ message: msg }], usage }, payload.model);
+      const body = JSON.stringify(obj);
+      if (!res.headersSent) res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
+      res.end(body);
+      return { done: true, ms: Date.now() - started, note: 'chat->responses bridge json(from sse)', usage: usageFromObj(usage) };
+    }
+    const text = await r.text();
+    let chat = null;
+    try { chat = JSON.parse(text); } catch {}
+    if (!chat || (!chat.choices && !chat.output)) {
+      return { fail: true, status: 502, error: 'chat bridge upstream non-chat response: ' + text.slice(0, 160), retryable: true };
+    }
+    const obj = chatJsonToResponsesObj(chat, payload.model);
+    const body = JSON.stringify(obj);
+    if (!res.headersSent) res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...CORS });
+    res.end(body);
+    return { done: true, ms: Date.now() - started, note: 'chat->responses bridge json', usage: usageFromObj(chat.usage) };
+  }
+
+  const errText = await r.text().catch(() => '');
+  // 429 / 5xx 交给上层故障切换；其余 4xx 把上游真实错误透传给客户端
+  if (r.status === 429 || r.status >= 500) {
+    return { fail: true, status: r.status, error: 'chat bridge HTTP ' + r.status + ': ' + String(errText).replace(/\s+/g, ' ').slice(0, 180), retryable: isRetryableUpstream(r.status, errText) };
+  }
+  if (!res.headersSent) {
+    res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', ...CORS });
+  }
+  res.end(errText || JSON.stringify({ error: { message: 'upstream chat bridge failed', type: 'upstream_error' } }));
+  return { done: true, passthrough: true, ms: Date.now() - started };
+}
+
+// ---------------------------------------------------------------- 本地智能体安装与本地调用脚本（模板，浏览器本地替换密钥）
+
+function getCodexInstallPs1() {
+  return String.raw`# ASTRA Relay - Codex CLI 一键安装与配置脚本 (Windows PowerShell)
+# 使用前请用右键「使用 PowerShell 运行」或在终端执行：powershell -ExecutionPolicy Bypass -File .\install-codex.ps1
+param(
+  [switch]$SkipInstall,
+  [string]$Model = "__ASTRA_MODEL__",
+  [string]$ApiKey = "__ASTRA_API_KEY__",
+  [string]$BaseUrl = "__ASTRA_BASE_URL__"
+)
+$ErrorActionPreference = "Stop"
+$Host.UI.RawUI.WindowTitle = "ASTRA Relay - Codex 安装配置"
+
+if (($BaseUrl -eq '__ASTRA_BASE_URL__') -or [string]::IsNullOrWhiteSpace($BaseUrl)) { $BaseUrl = "https://sub2api-nsrm.go.altare.global/v1" }
+$BaseUrl = $BaseUrl.TrimEnd('/')
+if ($ApiKey -eq '__ASTRA_API_KEY__') { $ApiKey = Read-Host "请粘贴你的 ASTRA API 密钥 (sk-astra-...)" }
+if ([string]::IsNullOrWhiteSpace($ApiKey)) { Write-Host "错误：API 密钥不能为空" -ForegroundColor Red; exit 1 }
+
+$nodeOk = $false
+try { $v = (node -v) -replace '^v',''; if ([int]($v.Split('.')[0]) -ge 18) { $nodeOk = $true } } catch {}
+if (-not $nodeOk) {
+  Write-Host "未检测到 Node.js 18+，请先安装 Node.js：https://nodejs.org/zh-cn" -ForegroundColor Yellow
+  Write-Host "Windows 也可执行：winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+  exit 1
+}
+
+if (-not $SkipInstall) {
+  $hasCodex = $false
+  try { $null = Get-Command codex -ErrorAction Stop; $hasCodex = $true } catch {}
+  if (-not $hasCodex) {
+    Write-Host "正在安装 @openai/codex（优先国内镜像 npmmirror）..." -ForegroundColor Cyan
+    try { npm install -g "@openai/codex" --registry=https://registry.npmmirror.com } catch { npm install -g "@openai/codex" }
+  } else { Write-Host "已检测到 Codex CLI，跳过安装（如需重装请去掉 -SkipInstall）。" -ForegroundColor Green }
+}
+
+$codexDir = Join-Path $HOME ".codex"
+New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
+$cfgPath = Join-Path $codexDir "config.toml"
+if (Test-Path $cfgPath) {
+  $bak = Join-Path $codexDir ("config.toml.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+  Copy-Item $cfgPath $bak -Force
+  Write-Host "已备份原配置到：$bak" -ForegroundColor DarkCyan
+}
+
+$env:CODEX_HOME_DIR = $codexDir
+$env:ASTRA_CFG_MODEL = $Model
+$env:ASTRA_CFG_BASE = $BaseUrl
+$env:ASTRA_CFG_KEY = $ApiKey
+
+@'
+const fs = require('fs');
+const path = require('path');
+const dir = process.env.CODEX_HOME_DIR;
+const model = process.env.ASTRA_CFG_MODEL || 'auto';
+const base = process.env.ASTRA_CFG_BASE;
+const key = process.env.ASTRA_CFG_KEY;
+const cfgPath = path.join(dir, 'config.toml');
+const src = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : '';
+const lines = src.split(/\r?\n/);
+const top = [], secs = [];
+let cur = null;
+for (const line of lines) {
+  if (/^\s*\[/.test(line)) { cur = { head: line, body: [line] }; secs.push(cur); continue; }
+  if (cur) cur.body.push(line); else top.push(line);
+}
+const setTop = (arr, k, val) => {
+  const re = new RegExp('^\\s*' + k + '\\s*=');
+  const clean = [];
+  let done = false;
+  for (const l of arr) {
+    if (re.test(l) && !/^\s*#/.test(l)) {
+      if (!done) { clean.push(k + ' = ' + JSON.stringify(val)); done = true; }
+    } else clean.push(l);
+  }
+  if (!done) clean.unshift(k + ' = ' + JSON.stringify(val));
+  return clean;
+};
+let newTop = setTop(top, 'model_provider', 'astra');
+newTop = setTop(newTop, 'model', model);
+const provHead = '[model_providers.astra]';
+const kept = secs.filter((s) => s.head.trim().replace(/\s+/g, '') !== provHead);
+const keptText = kept.map((s) => s.body.join('\n').replace(/\s*$/,'')).filter(Boolean).join('\n\n');
+const topText = newTop.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
+const provBody = [
+  provHead,
+  'name = "ASTRA Relay"',
+  'base_url = ' + JSON.stringify(base),
+  'env_key = "ASTRA_RELAY_KEY"',
+  'wire_api = "responses"',
+  ''
+].join('\n');
+fs.writeFileSync(cfgPath, topText.replace(/\s*$/,'') + '\n\n' + (keptText ? keptText + '\n\n' : '') + provBody, 'utf8');
+
+const authPath = path.join(dir, 'auth.json');
+let auth = {};
+try { auth = JSON.parse(fs.readFileSync(authPath, 'utf8')); } catch {}
+auth.OPENAI_API_KEY = key;
+fs.writeFileSync(authPath, JSON.stringify(auth, null, 2), { mode: 0o600 });
+'@ | node -
+
+[Environment]::SetEnvironmentVariable("ASTRA_RELAY_KEY", $ApiKey, "User")
+$env:ASTRA_RELAY_KEY = $ApiKey
+
+Write-Host ""
+Write-Host "======================================================" -ForegroundColor Green
+Write-Host " Codex CLI 配置完成！" -ForegroundColor Green
+Write-Host " Base URL : $BaseUrl" -ForegroundColor Cyan
+Write-Host " 默认模型 : $Model" -ForegroundColor Cyan
+Write-Host " 配置文件 : $cfgPath" -ForegroundColor Cyan
+Write-Host "======================================================" -ForegroundColor Green
+Write-Host "请重新打开一个终端窗口（让新环境变量生效），然后运行：" -ForegroundColor Yellow
+Write-Host "  codex --version" -ForegroundColor White
+Write-Host "  codex exec --skip-git-repo-check '你好，请确认连接正常'" -ForegroundColor White
+`;
+}
+
+function getCodexInstallSh() {
+  return String.raw`#!/usr/bin/env bash
+# ASTRA Relay - Codex CLI 一键安装与配置脚本 (macOS / Linux)
+set -euo pipefail
+
+BASE_URL="__ASTRA_BASE_URL__"
+API_KEY="__ASTRA_API_KEY__"
+MODEL="__ASTRA_MODEL__"
+SKIP_INSTALL=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-install) SKIP_INSTALL=1; shift ;;
+    --model) MODEL="$2"; shift 2 ;;
+    --key) API_KEY="$2"; shift 2 ;;
+    --base-url) BASE_URL="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+if [[ "$BASE_URL" == "__ASTRA_BASE_URL__" || -z "$BASE_URL" ]]; then BASE_URL="https://sub2api-nsrm.go.altare.global/v1"; fi
+BASE_URL=$(echo "$BASE_URL" | sed "s:/*$::")
+if [[ "$API_KEY" == "__ASTRA_API_KEY__" || -z "$API_KEY" ]]; then
+  read -r -s -p "请粘贴你的 ASTRA API 密钥 (sk-astra-...): " API_KEY; echo ""
+fi
+if [[ -z "$API_KEY" ]]; then echo "错误：API 密钥不能为空" >&2; exit 1; fi
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "未检测到 Node.js 18+，请先安装：https://nodejs.org/zh-cn" >&2
+  echo "macOS 可执行：brew install node ；Ubuntu/Debian 可用 nodesource 安装 LTS。" >&2
+  exit 1
+fi
+NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
+if [[ "$NODE_MAJOR" -lt 18 ]]; then echo "Node.js 版本过低（需 >= 18）" >&2; exit 1; fi
+
+if [[ "$SKIP_INSTALL" -eq 0 ]] && ! command -v codex >/dev/null 2>&1; then
+  echo "正在安装 @openai/codex（优先国内镜像 npmmirror）..."
+  npm install -g @openai/codex --registry=https://registry.npmmirror.com || npm install -g @openai/codex
+fi
+
+CODEX_DIR="$HOME/.codex"
+mkdir -p "$CODEX_DIR"
+CFG_PATH="$CODEX_DIR/config.toml"
+if [[ -f "$CFG_PATH" ]]; then
+  cp "$CFG_PATH" "$CODEX_DIR/config.toml.bak-$(date +%Y%m%d-%H%M%S)"
+  echo "已备份原 config.toml"
+fi
+
+export CODEX_HOME_DIR="$CODEX_DIR" ASTRA_CFG_MODEL="$MODEL" ASTRA_CFG_BASE="$BASE_URL" ASTRA_CFG_KEY="$API_KEY"
+node <<'NODE_EOF'
+const fs = require('fs');
+const path = require('path');
+const dir = process.env.CODEX_HOME_DIR;
+const model = process.env.ASTRA_CFG_MODEL || 'auto';
+const base = process.env.ASTRA_CFG_BASE;
+const key = process.env.ASTRA_CFG_KEY;
+const cfgPath = path.join(dir, 'config.toml');
+const src = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : '';
+const lines = src.split(/\r?\n/);
+const top = [], secs = [];
+let cur = null;
+for (const line of lines) {
+  if (/^\s*\[/.test(line)) { cur = { head: line, body: [line] }; secs.push(cur); continue; }
+  if (cur) cur.body.push(line); else top.push(line);
+}
+const setTop = (arr, k, val) => {
+  const re = new RegExp('^\\s*' + k + '\\s*=');
+  const clean = [];
+  let done = false;
+  for (const l of arr) {
+    if (re.test(l) && !/^\s*#/.test(l)) {
+      if (!done) { clean.push(k + ' = ' + JSON.stringify(val)); done = true; }
+    } else clean.push(l);
+  }
+  if (!done) clean.unshift(k + ' = ' + JSON.stringify(val));
+  return clean;
+};
+let newTop = setTop(top, 'model_provider', 'astra');
+newTop = setTop(newTop, 'model', model);
+const provHead = '[model_providers.astra]';
+const kept = secs.filter((s) => s.head.trim().replace(/\s+/g, '') !== provHead);
+const keptText = kept.map((s) => s.body.join('\n').replace(/\s*$/,'')).filter(Boolean).join('\n\n');
+const topText = newTop.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
+const provBody = [
+  provHead,
+  'name = "ASTRA Relay"',
+  'base_url = ' + JSON.stringify(base),
+  'env_key = "ASTRA_RELAY_KEY"',
+  'wire_api = "responses"',
+  ''
+].join('\n');
+fs.writeFileSync(cfgPath, topText.replace(/\s*$/,'') + '\n\n' + (keptText ? keptText + '\n\n' : '') + provBody, 'utf8');
+
+const authPath = path.join(dir, 'auth.json');
+let auth = {};
+try { auth = JSON.parse(fs.readFileSync(authPath, 'utf8')); } catch {}
+auth.OPENAI_API_KEY = key;
+fs.writeFileSync(authPath, JSON.stringify(auth, null, 2), { mode: 0o600 });
+NODE_EOF
+
+# 持久化 ASTRA_RELAY_KEY 环境变量到 shell rc
+for RC in "$HOME/.zshrc" "$HOME/.bashrc"; do
+  touch "$RC" 2>/dev/null || continue
+  grep -v '^export ASTRA_RELAY_KEY=' "$RC" > "$RC.astra_tmp" 2>/dev/null || true
+  printf "export ASTRA_RELAY_KEY='%s'\n" "$API_KEY" >> "$RC.astra_tmp"
+  mv "$RC.astra_tmp" "$RC"
+done
+export ASTRA_RELAY_KEY="$API_KEY"
+
+echo ""
+echo "======================================================"
+echo " Codex CLI 配置完成！"
+echo " Base URL : $BASE_URL"
+echo " 默认模型 : $MODEL"
+echo " 配置文件 : $CFG_PATH"
+echo "======================================================"
+echo "请执行 source ~/.zshrc 或重新打开终端，然后运行："
+echo "  codex"
+echo "  codex exec --skip-git-repo-check '你好，请确认连接正常'"
+`;
+}
+
+function getLocalBridgeMjs() {
+  return String.raw`#!/usr/bin/env node
+/**
+ * ASTRA Local Bridge — 零依赖本地 OpenAI 兼容中转桥（Node.js >= 18）
+ * 用法：node astra-local-bridge.mjs
+ * 启动后在本地开启 http://127.0.0.1:__ASTRA_PORT__/v1 ，自动携带你的 ASTRA 密钥转发到远端中转站。
+ * 适用于只认本地地址的智能体插件（如部分 IDE 插件、Dify、n8n、本地脚本等）。
+ */
+const http = require('node:http');
+const https = require('node:https');
+const { URL } = require('node:url');
+
+const UPSTREAM = (process.env.ASTRA_UPSTREAM || '__ASTRA_BASE_URL__').replace(/\/+$/, '');
+const API_KEY = process.env.ASTRA_API_KEY || '__ASTRA_API_KEY__';
+const PORT = Number(process.env.ASTRA_LOCAL_PORT || '__ASTRA_PORT__') || 8787;
+const HOST = '127.0.0.1';
+
+if (!API_KEY || API_KEY.startsWith('__')) {
+  console.error('请先在脚本顶部填写 ASTRA_API_KEY，或设置环境变量 ASTRA_API_KEY 后重试。');
+  process.exit(1);
+}
+
+const upUrl = new URL(UPSTREAM.endsWith('/v1') ? UPSTREAM : UPSTREAM + '/v1');
+const client = upUrl.protocol === 'http:' ? http : https;
+
+const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: true, service: 'astra-local-bridge', upstream: upUrl.origin + '/v1' }));
+    return;
+  }
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    let path = (req.url || '/').split('?')[0];
+    const qs = (req.url || '').includes('?') ? '?' + (req.url || '').split('?')[1] : '';
+    if (!path.startsWith('/v1/')) path = '/v1' + (path.startsWith('/') ? path : '/' + path);
+    const targetPath = (upUrl.pathname.replace(/\/v1$/, '') || '') + path + qs;
+    const body = chunks.length ? Buffer.concat(chunks) : null;
+    const headers = {
+      host: upUrl.host,
+      'content-type': req.headers['content-type'] || 'application/json',
+      accept: req.headers.accept || '*/*',
+      authorization: 'Bearer ' + API_KEY,
+      'user-agent': req.headers['user-agent'] || 'astra-local-bridge',
+    };
+    if (body) headers['content-length'] = body.length;
+    const ureq = client.request({ hostname: upUrl.hostname, port: upUrl.port || (upUrl.protocol === 'http:' ? 80 : 443), path: targetPath, method: req.method, headers, timeout: 600000 }, (ures) => {
+      const h = {};
+      for (const [k, v] of Object.entries(ures.headers)) {
+        if (!['connection', 'transfer-encoding', 'content-length'].includes(k.toLowerCase()) && v !== undefined) h[k] = v;
+      }
+      res.writeHead(ures.statusCode || 502, h);
+      if (ures.headers['content-length']) res.setHeader('content-length', ures.headers['content-length']);
+      ures.pipe(res);
+    });
+    ureq.on('timeout', () => ureq.destroy(new Error('upstream timeout')));
+    ureq.on('error', (e) => {
+      if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: { message: 'Local bridge upstream error: ' + e.message, type: 'api_error' } }));
+    });
+    if (body) ureq.write(body);
+    ureq.end();
+  });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log('======================================================');
+  console.log(' ASTRA Local Bridge 已启动');
+  console.log(' 本地 Base URL : http://' + HOST + ':' + PORT + '/v1');
+  console.log(' 本地 API Key  : 任意非空字符串（也可填你的 ASTRA Key）');
+  console.log(' 远端上游      : ' + upUrl.origin);
+  console.log(' 按 Ctrl+C 停止');
+  console.log('======================================================');
+});
+`;
+}
+
+function handleToolDownload(req, res, u) {
+  const name = u.pathname.slice('/tools/'.length);
+  const files = {
+    'install-codex.ps1': { body: getCodexInstallPs1(), type: 'text/plain; charset=utf-8' },
+    'install-codex.sh': { body: getCodexInstallSh(), type: 'text/plain; charset=utf-8' },
+    'astra-local-bridge.mjs': { body: getLocalBridgeMjs(), type: 'text/javascript; charset=utf-8' },
+  };
+  const f = files[name];
+  if (!f) { sendJson(res, 404, { error: { message: 'Not found' } }); return; }
+  res.writeHead(200, {
+    'content-type': f.type,
+    'cache-control': 'no-store',
+    'access-control-allow-origin': '*',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(f.body);
+}
+
+backfillRecentCallsFromLog();
+
 async function handleV1(req, res, u, access) {
   access.method = req.method;
   access.path = u.pathname;
@@ -2583,6 +3789,8 @@ async function handleV1(req, res, u, access) {
   access.keyMask = presentedKey ? maskKey(presentedKey) : '';
   access.keyHash = presentedKey ? keyId(presentedKey) : '';
   access.auth = false;
+  const prePeek = presentedKey ? peekAccountByRawKey(presentedKey) : null;
+  if (prePeek) { access.userId = prePeek.user.id; access.username = prePeek.user.username; access.keyId = prePeek.key.id; }
 
   if (isIpBlocked(access.ip)) {
     access.blocked = true;
@@ -2817,6 +4025,13 @@ const server = http.createServer(async (req, res) => {
       status = 200;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(ADMIN_HTML);
+    }
+
+    if (req.method === 'GET' && u.pathname.startsWith('/tools/')) {
+      status = 200;
+      handleToolDownload(req, res, u);
+      status = res.statusCode;
+      return;
     }
 
     if (u.pathname.startsWith('/admin/api/')) {

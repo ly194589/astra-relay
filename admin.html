@@ -107,6 +107,18 @@ input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--ac
 .acct-settings { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:8px 0 12px; }
 .acct-settings label { display:flex; align-items:center; gap:6px; color:var(--text); font-size:13px; cursor:pointer; }
 .acct-settings input[type=text] { flex:0 1 200px; }
+.csub-nav { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px; }
+.csub-btn { background:rgba(19,27,48,.85); color:var(--muted); border:1px solid var(--line); padding:8px 16px; border-radius:10px; cursor:pointer; font-size:13px; display:inline-flex; align-items:center; gap:8px; }
+.csub-btn.active { background:rgba(99,102,241,.18); color:#e0e7ff; border-color:rgba(129,140,248,.45); font-weight:600; }
+.anom-card { border:1px solid var(--line); border-left-width:4px; border-radius:12px; padding:14px 16px; margin-bottom:12px; background:#0d1326; }
+.anom-card.high { border-left-color:#f87171; }
+.anom-card.medium { border-left-color:#fbbf24; }
+.anom-card.low { border-left-color:#60a5fa; }
+.anom-sev { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; }
+.anom-sev.high { color:#fecaca; background:rgba(248,113,113,.15); }
+.anom-sev.medium { color:#fde68a; background:rgba(251,191,36,.15); }
+.anom-sev.low { color:#bfdbfe; background:rgba(96,165,250,.15); }
+.acc-banner { background:#0d1326; border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
 </style>
 <style>
 :root { --bg:#070b15; --card:rgba(15,23,42,.80); --line:rgba(148,163,184,.14); --text:#eef2ff; --muted:#94a3b8; --accent:#7c6cff; --ok:#34d399; --warn:#fbbf24; --bad:#fb7185; }
@@ -239,6 +251,64 @@ body:not(.is-auth) .main-area { margin-left:0; }
       <div id="statsDetail"></div>
     </div>
     <div id="panelCalls" class="hidden">
+      <div class="csub-nav">
+        <button class="csub-btn active" type="button" data-csub="account">按账号查记录与 IP</button>
+        <button class="csub-btn" type="button" data-csub="anomalies">异常检测 <span id="anomTabBadge" class="badge st-bad" style="display:none;">0</span></button>
+        <button class="csub-btn" type="button" data-csub="global">全站实时记录与限流</button>
+      </div>
+
+      <div id="csubAccount">
+        <div class="card">
+          <h2>按用户账户查看调用记录与来源 IP</h2>
+          <p class="muted">选择任一前台用户账号，即可查看该账号的调用明细、来源 IP 汇总和所用密钥，并直接对账号、IP 或 Key 执行封禁/解封。账号级记录独立保留最近 300 次（含被拦截请求），不受全站日志滚动覆盖影响。</p>
+          <div class="filter-row" style="margin-top:10px;">
+            <select id="callUserSelect" style="min-width:260px;"><option value="">请选择用户账号…</option></select>
+            <button id="btnReloadUserList">刷新账号下拉</button>
+          </div>
+          <div id="accHeaderBox" style="margin-top:12px;"></div>
+        </div>
+        <div id="accDetailWrap" class="hidden">
+          <div class="stats" id="accCallStats"></div>
+          <div class="admin-grid-2">
+            <div class="card"><h3 style="margin-top:0;">该账号来源 IP 分布</h3><div id="accIpList" class="block-list"></div></div>
+            <div class="card"><h3 style="margin-top:0;">该账号密钥封禁状态</h3><div id="accKeyList" class="block-list"></div><p class="muted">「封禁 Key」按请求指纹拦截，Key 本身仍保留；「撤销密钥」则会永久删除该账号的这把密钥。</p></div>
+          </div>
+          <div class="card">
+            <h2>该账号调用记录</h2>
+            <div class="filter-row">
+              <select id="accCallDays"><option value="1">近 24 小时</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="0" selected>全部留存</option></select>
+              <select id="accCallStatus"><option value="all">全部状态</option><option value="ok">成功（2xx）</option><option value="fail">失败（非 2xx）</option><option value="rate">限流（429）</option><option value="blocked">封禁/拒绝（403）</option></select>
+              <input id="accCallIp" placeholder="按 IP 筛选" style="max-width:150px;" />
+              <input id="accCallQ" placeholder="模型 / 路径 / 错误关键词" />
+              <button id="btnAccCallSearch" class="primary">查询</button>
+              <button id="btnAccCallReset">重置</button>
+              <button id="btnAccCallRefresh">刷新</button>
+            </div>
+            <div class="tbl-wrap" id="accCallTable"><p class="muted">选择账号后加载</p></div>
+            <div class="row" style="justify-content:space-between;margin-top:10px;">
+              <span class="muted" id="accCallPagerInfo">共 0 条</span>
+              <div class="row"><button id="accCallPrev">上一页</button><span id="accCallPageNum" style="align-self:center;">1 / 1</span><button id="accCallNext">下一页</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="csubAnomalies" class="hidden">
+        <div class="stats" id="anomStats"></div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <div><h2 style="margin-bottom:4px;">异常检测与风控建议</h2><p class="muted" style="margin:0;">基于近期调用流水、限流/封禁事件与计费流水自动识别风险；每条告警都配有可直接执行的处理动作。忽略后若该对象再次发生异常会自动重新提醒。</p></div>
+            <div class="row">
+              <button id="btnRefreshAnomalies" class="primary">立即重新检测</button>
+              <button id="btnRestoreAnomalies">恢复已忽略告警</button>
+            </div>
+          </div>
+          <div id="anomRules" style="margin:12px 0;"></div>
+          <div id="anomList"></div>
+        </div>
+      </div>
+
+      <div id="csubGlobal" class="hidden">
       <div class="stats" id="callStats"></div>
       <div class="card">
         <h2>调用记录 <span class="muted" style="display:inline;font-weight:400">（实时刷新 · 只记录请求元数据，不保存对话内容或完整 Key）</span></h2>
@@ -282,6 +352,7 @@ body:not(.is-auth) .main-area { margin-left:0; }
           <div id="blockedKeys" class="block-list"></div>
           <p class="muted">封禁 Key 可在上方调用记录里点「封禁 Key」；服务端只保存 Key 的 SHA-256 指纹和掩码，不保存完整 Key。</p>
         </div>
+      </div>
       </div>
     </div>
     <div id="panelAccounts" class="hidden">
@@ -823,8 +894,9 @@ function renderCallsTable() {
       else detail = '<span class="call-oknote">' + esc(r.path || '') + (r.stream ? ' · 流式' : '') + '</span>';
       if (Number(r.attempts) > 0) detail += '<div class="muted" style="margin:0">尝试 ' + Number(r.attempts) + ' 个源</div>';
       let ops = '';
-      if (r.ip) ops += '<button data-call-act="blockIp" data-ip="' + esc(r.ip) + '">封禁 IP</button>';
-      if (r.keyHash) ops += '<button data-call-act="blockKey" class="danger" data-hash="' + esc(r.keyHash) + '" data-mask="' + esc(r.keyMask || '') + '">封禁 Key</button>';
+      if (r.userId) ops += '<button data-call-act="viewUser" data-user="' + esc(r.userId) + '">账号详情</button>';
+      if (r.ip) ops += r.ipBlocked ? '<button data-call-act="unblockIp" data-ip="' + esc(r.ip) + '">解封 IP</button>' : '<button data-call-act="blockIp" data-ip="' + esc(r.ip) + '">封禁 IP</button>';
+      if (r.keyHash) ops += r.keyBlocked ? '<button data-call-act="unblockKey" data-hash="' + esc(r.keyHash) + '">解封 Key</button>' : '<button data-call-act="blockKey" class="danger" data-hash="' + esc(r.keyHash) + '" data-mask="' + esc(r.keyMask || '') + '">封禁 Key</button>';
       const rowTitle = '请求 ID：' + (r.id || '') + (r.ua ? ' · UA：' + r.ua : '') + (r.keyHash ? ' · Key 指纹：' + r.keyHash : '');
       h += '<tr title="' + esc(rowTitle) + '">'
         + '<td style="white-space:nowrap">' + esc(fmtTs(r.ts)) + '</td>'
@@ -892,6 +964,8 @@ function applyCallsPayload(data, forceForm) {
   renderCallsTable();
   renderBlockLists();
   fillAbuseForm(!!forceForm);
+  renderAnomalies();
+  populateCallUserSelect();
 }
 async function loadCalls(forceForm) {
   if (!key || callsLoading) return;
@@ -970,6 +1044,7 @@ async function loadAccounts(force) {
     const data = await api('accounts');
     accountsData = data;
     renderAccounts();
+    populateCallUserSelect();
   } catch (e) {
     if (e.unauthorized) {
       key = '';
@@ -993,6 +1068,290 @@ function handleCallError(e) {
     alert(e.message);
   }
 }
+
+// ---------------------------------------------------------------- 按账号查调用/IP + 异常检测（子面板）
+let currentCallSub = 'account';
+let selectedCallUserId = '';
+let accCallOffset = 0;
+const ACC_PAGE_SIZE = 20;
+let accDetailLoading = false;
+
+function setCallSub(sub) {
+  currentCallSub = sub === 'anomalies' || sub === 'global' ? sub : 'account';
+  document.querySelectorAll('.csub-btn').forEach((b) => b.classList.toggle('active', b.dataset.csub === currentCallSub));
+  $('#csubAccount').classList.toggle('hidden', currentCallSub !== 'account');
+  $('#csubAnomalies').classList.toggle('hidden', currentCallSub !== 'anomalies');
+  $('#csubGlobal').classList.toggle('hidden', currentCallSub !== 'global');
+  if (currentCallSub === 'anomalies') renderAnomalies();
+  if (currentCallSub === 'account' && selectedCallUserId) loadAccountCalls(true);
+}
+
+function populateCallUserSelect() {
+  const sel = $('#callUserSelect');
+  if (!sel || !accountsData || !accountsData.users) return;
+  const cur = selectedCallUserId || sel.value;
+  const users = accountsData.users.slice().sort((a, b) => (b.lastLoginAt || b.createdAt || 0) - (a.lastLoginAt || a.createdAt || 0));
+  const opts = users.map((u) => {
+    const st = u.status === 'active' ? '正常' : (u.status === 'pending' ? '待审核' : '已停用');
+    const us = u.usage || {};
+    return '<option value="' + esc(u.id) + '">' + esc(u.username) + '（' + st + ' · 调用 ' + (us.requests || 0) + ' 次 · ' + curSymbolOf(us.currency) + Number(us.cost || 0).toFixed(2) + '）</option>';
+  });
+  const html = '<option value="">请选择用户账号…</option>' + opts.join('');
+  if (sel.dataset.sig !== html) { sel.innerHTML = html; sel.dataset.sig = html; }
+  if (cur && users.some((u) => u.id === cur)) sel.value = cur;
+}
+
+function openAccountDrilldown(userId) {
+  if (!userId) return;
+  selectedCallUserId = userId;
+  accCallOffset = 0;
+  $('#accCallIp').value = '';
+  $('#accCallQ').value = '';
+  $('#accCallStatus').value = 'all';
+  const sel = $('#callUserSelect');
+  sel.value = userId;
+  setCallSub('account');
+  if (currentTab !== 'calls') switchTab('calls');
+  loadAccountCalls(false);
+}
+
+async function loadAccountCalls(keepPage) {
+  const uid = selectedCallUserId || ($('#callUserSelect') && $('#callUserSelect').value);
+  if (!uid) { $('#accDetailWrap').classList.add('hidden'); $('#accHeaderBox').innerHTML = '<p class="muted">尚未选择账号。也可以从「全站实时记录与限流」或异常告警里点击「查看账号」直接进入。</p>'; return; }
+  selectedCallUserId = uid;
+  if (!keepPage) accCallOffset = 0;
+  if (accDetailLoading) return;
+  accDetailLoading = true;
+  try {
+    const q = new URLSearchParams({
+      userId: uid, days: $('#accCallDays').value || '0', status: $('#accCallStatus').value || 'all',
+      ip: ($('#accCallIp').value || '').trim(), q: ($('#accCallQ').value || '').trim(),
+      limit: String(ACC_PAGE_SIZE), offset: String(accCallOffset),
+    });
+    const d = await api('calls?' + q.toString());
+    renderAccountDetailPayload(d);
+  } catch (e) {
+    $('#accHeaderBox').innerHTML = '<p class="err">加载账号调用记录失败：' + esc(e.message) + '</p>';
+  } finally { accDetailLoading = false; }
+}
+
+function renderAccountDetailPayload(d) {
+  if (!d || !d.ok) return;
+  if (d.abuse) callsData = Object.assign({}, callsData || {}, { abuse: d.abuse });
+  const a = d.account || {};
+  $('#accDetailWrap').classList.remove('hidden');
+  const stBadge = a.status === 'active' ? '<span class="badge st-ok">正常</span>' : (a.status === 'disabled' ? '<span class="badge st-bad">已封禁/停用</span>' : '<span class="badge st-warn">待审核</span>');
+  const curSym = curSymbolOf(d.currency || 'CNY');
+  const ps = a.summary || {};
+  let banBtn = '';
+  if (a.status === 'disabled') banBtn = '<button class="primary" data-acc-act="unbanAccount" data-user="' + esc(a.id) + '">解封账号（恢复使用）</button>';
+  else if (a.status === 'active') banBtn = '<button class="danger" data-acc-act="banAccount" data-user="' + esc(a.id) + '" data-name="' + esc(a.username) + '">封禁账号（立即停用）</button>';
+  $('#accHeaderBox').innerHTML = '<div class="acc-banner"><div class="row" style="justify-content:space-between;">'
+    + '<div><b style="font-size:16px;">@' + esc(a.username || '') + '</b> ' + stBadge + ' <span class="muted mono-sm">' + esc(a.id || '') + '</span>'
+    + '<div class="muted" style="margin-top:4px;font-size:12px;">创建 ' + esc(fmtTs(a.createdAt || 0)) + ' · 最近登录 ' + (a.lastLoginAt ? esc(fmtTs(a.lastLoginAt)) : '—') + ' · 累计独立 IP ' + (a.allIpsCount || 0) + ' 个</div></div>'
+    + '<div class="ops">' + banBtn + '</div></div>'
+    + '<div class="muted" style="margin-top:8px;font-size:12px;">区间合计：请求 ' + (ps.total || 0) + ' 次（成功 ' + (ps.ok || 0) + '）· Token ' + fmtTok(ps.tokens || 0) + ' · 费用 ' + curSym + Number(ps.cost || 0).toFixed(4) + '</div></div>';
+
+  const s = d.periodSummary || {};
+  $('#accCallStats').innerHTML = '<div class="stat"><b>' + Number(s.total || 0) + '</b>区间请求</div>'
+    + '<div class="stat"><b>' + Number(s.ok || 0) + '</b>成功请求</div>'
+    + '<div class="stat"><b style="color:var(--bad)">' + Number(s.fail || 0) + '</b>非 2xx 失败</div>'
+    + '<div class="stat"><b style="color:var(--warn)">' + Number(s.rateLimited || 0) + '</b>触发限流(429)</div>'
+    + '<div class="stat"><b>' + Number(s.uniqueIps || 0) + '</b>独立来源 IP</div>'
+    + '<div class="stat"><b>' + fmtTok(s.tokens || 0) + '</b>Token 合计</div>';
+
+  const ips = d.ips || [];
+  $('#accIpList').innerHTML = ips.length ? ips.map((x) =>
+    '<div class="block-item" style="align-items:flex-start;"><div style="flex:1;">'
+    + '<div><span class="mono-sm" style="font-weight:700;">' + esc(x.ip) + '</span> ' + (x.blocked ? '<span class="badge st-bad">IP 已封禁</span>' : '') + ' <span class="meta">' + x.count + ' 次 · 成功 ' + x.okCount + '</span></div>'
+    + '<div class="meta" style="margin-top:3px;">最后活跃 ' + esc(fmtTs(x.lastSeen)) + ' · 模型 ' + esc((x.models || []).join(', ') || '—') + '</div>'
+    + '</div><div class="ops">'
+    + '<button data-acc-act="filterIp" data-ip="' + esc(x.ip) + '">只看此 IP</button>'
+    + (x.blocked ? '<button data-acc-act="unblockIp" data-ip="' + esc(x.ip) + '">解封 IP</button>' : '<button class="danger" data-acc-act="blockIp" data-ip="' + esc(x.ip) + '">封禁 IP</button>')
+    + '</div></div>'
+  ).join('') : '<p class="muted">暂无可归因的来源 IP（请求成功后或被鉴权拦截前会记录来源 IP）。</p>';
+
+  const keys = a.keys || [];
+  $('#accKeyList').innerHTML = keys.length ? keys.map((k) =>
+    '<div class="block-item"><div><span class="mono-sm">' + esc(k.mask) + '</span> <span class="meta">' + esc(k.name) + '</span>'
+    + (k.keyBlocked ? ' <span class="badge st-bad">Key 已封禁</span>' : '') + (k.lastUsedIp ? '<div class="meta">最近使用 IP：' + esc(k.lastUsedIp) + '</div>' : '')
+    + '</div><div class="ops">'
+    + (k.keyHash ? (k.keyBlocked ? '<button data-acc-act="unblockKey" data-hash="' + esc(k.keyHash) + '">解封 Key</button>' : '<button class="danger" data-acc-act="blockKey" data-hash="' + esc(k.keyHash) + '" data-mask="' + esc(k.mask) + '">封禁 Key</button>') : '')
+    + '<button class="danger" data-acc-act="revokeKey" data-user="' + esc(a.id) + '" data-key="' + esc(k.id) + '" data-mask="' + esc(k.mask) + '">撤销</button>'
+    + '</div></div>'
+  ).join('') : '<p class="muted">该账号暂无有效密钥。</p>';
+
+  const list = d.calls || [];
+  const wrap = $('#accCallTable');
+  const prevTop = wrap.scrollTop, prevLeft = wrap.scrollLeft;
+  if (!list.length) { wrap.innerHTML = '<p class="muted">当前筛选条件下暂无该账号的调用记录</p>'; }
+  else {
+    let h = '<table class="call-table"><thead><tr><th>时间</th><th>来源 IP</th><th>模型 / 路径</th><th>客户端</th><th>状态</th><th>Token / 计费</th><th>密钥掩码</th><th>操作</th></tr></thead><tbody>';
+    for (const r of list) {
+      const c2 = Number(r.status) || 0;
+      const badge = r.blocked ? '<span class="badge st-bad">封禁 ' + c2 + '</span>' : (r.rateLimited ? '<span class="badge st-warn">限流 429</span>' : (r.ok ? '<span class="badge st-ok">成功 ' + c2 + '</span>' : '<span class="badge st-auth">' + c2 + '</span>'));
+      const mtxt = r.resolvedModel && r.resolvedModel !== r.model ? r.model + ' → ' + r.resolvedModel : (r.model || r.path || '—');
+      const tk = r.tokens && Number(r.tokens.total) > 0 ? fmtTok(r.tokens.total) : '—';
+      let ops = '';
+      if (r.ip) ops += r.ipBlocked ? '<button data-acc-act="unblockIp" data-ip="' + esc(r.ip) + '">解封 IP</button>' : '<button data-acc-act="blockIp" data-ip="' + esc(r.ip) + '">封禁 IP</button>';
+      if (r.keyHash) ops += r.keyBlocked ? '<button data-acc-act="unblockKey" data-hash="' + esc(r.keyHash) + '">解封 Key</button>' : '<button class="danger" data-acc-act="blockKey" data-hash="' + esc(r.keyHash) + '" data-mask="' + esc(r.keyMask || '') + '">封禁 Key</button>';
+      h += '<tr><td style="white-space:nowrap;">' + esc(fmtTs(r.ts)) + '</td>'
+        + '<td><div class="mono-sm">' + esc(r.ip || '—') + '</div>' + (r.ipBlocked ? '<span class="badge st-bad">已封</span>' : '') + '</td>'
+        + '<td><code class="mono-sm">' + esc(mtxt) + '</code>' + (r.error ? '<div class="call-err">' + esc(r.error) + '</div>' : '') + '</td>'
+        + '<td class="muted">' + esc(r.uaLabel || '—') + '</td>'
+        + '<td>' + badge + '<div class="muted" style="font-size:11px;">' + fmtDur(r.ms) + '</div></td>'
+        + '<td class="mono-sm">' + tk + '<div class="muted">' + curSymbolOf(r.currency || 'CNY') + Number(r.cost || 0).toFixed(4) + '</div></td>'
+        + '<td class="mono-sm">' + esc(r.keyMask || '—') + '</td>'
+        + '<td><div class="ops">' + ops + '</div></td></tr>';
+    }
+    h += '</tbody></table>';
+    wrap.innerHTML = h;
+  }
+  wrap.scrollTop = prevTop; wrap.scrollLeft = prevLeft;
+  const total = Number(d.total || 0);
+  $('#accCallPagerInfo').textContent = '共 ' + total + ' 条匹配记录';
+  $('#accCallPageNum').textContent = (Math.floor(accCallOffset / ACC_PAGE_SIZE) + 1) + ' / ' + Math.max(1, Math.ceil(total / ACC_PAGE_SIZE));
+  $('#accCallPrev').disabled = accCallOffset <= 0;
+  $('#accCallNext').disabled = accCallOffset + ACC_PAGE_SIZE >= total;
+}
+
+function renderAnomalies() {
+  const an = (callsData && callsData.anomalies) || { items: [], summary: { total: 0, high: 0, medium: 0, low: 0, ignored: 0 }, rules: [] };
+  const s = an.summary || {};
+  const badge = $('#anomTabBadge');
+  if (badge) { badge.style.display = s.total > 0 ? 'inline-block' : 'none'; badge.textContent = String(s.total); }
+  $('#anomStats').innerHTML = '<div class="stat"><b>' + Number(s.total || 0) + '</b>当前告警</div>'
+    + '<div class="stat"><b style="color:#f87171">' + Number(s.high || 0) + '</b>高危</div>'
+    + '<div class="stat"><b style="color:#fbbf24">' + Number(s.medium || 0) + '</b>中危</div>'
+    + '<div class="stat"><b style="color:#60a5fa">' + Number(s.low || 0) + '</b>低危</div>'
+    + '<div class="stat"><b>' + Number(s.ignored || 0) + '</b>已忽略</div>';
+  $('#anomRules').innerHTML = '<details><summary class="muted" style="cursor:pointer;font-size:12.5px;">查看异常判定阈值与规则说明</summary><ul class="muted" style="margin:8px 0 0;padding-left:18px;font-size:12.5px;line-height:1.8;">'
+    + (an.rules || []).map((r) => '<li>' + esc(r) + '</li>').join('') + '</ul></details>';
+  const items = an.items || [];
+  const sevLabel = { high: '高危', medium: '中危', low: '低危' };
+  $('#anomList').innerHTML = items.length ? items.map((it) => {
+    let acts = '';
+    for (const a of (it.actions || [])) {
+      acts += '<button data-anom-act="' + esc(a.action) + '" data-val="' + esc(a.value || '') + '" data-mask="' + esc(a.mask || '') + '" class="' + (a.style === 'danger' ? 'danger' : (a.style === 'primary' ? 'primary' : '')) + '">' + esc(a.label) + '</button>';
+    }
+    acts += '<button data-anom-act="dismiss" data-fp="' + esc(it.fp) + '" data-lasts="' + Number(it.lastTs || 0) + '">忽略此告警</button>';
+    let ipChips = '';
+    if (it.entity && Array.isArray(it.entity.ips) && it.entity.ips.length) {
+      ipChips = '<div class="row" style="margin-top:8px;"><span class="muted" style="font-size:12px;">快捷封禁异常 IP：</span>' + it.entity.ips.map((ip) =>
+        '<button class="danger" style="padding:2px 8px;font-size:11.5px;" data-anom-act="block-ip" data-val="' + esc(ip) + '">封禁 ' + esc(ip) + '</button>').join('') + '</div>';
+    }
+    return '<div class="anom-card ' + esc(it.severity) + '">'
+      + '<div class="row" style="justify-content:space-between;"><div><span class="anom-sev ' + esc(it.severity) + '">' + (sevLabel[it.severity] || it.severity) + '</span> <b style="margin-left:6px;">' + esc(it.title) + '</b></div>'
+      + '<span class="muted" style="font-size:12px;">' + esc(fmtAgo(it.lastTs)) + '</span></div>'
+      + '<div style="margin:8px 0 4px;font-size:13px;">' + esc(it.detail) + '</div>'
+      + '<div class="muted" style="font-size:12px;">对象：' + esc(it.targetLabel || '') + ' · 观察窗口 ' + Number(it.windowMin || 10) + ' 分钟 · 规则 ' + esc(it.rule) + '</div>'
+      + ipChips
+      + '<div class="ops" style="margin-top:10px;">' + acts + '</div></div>';
+  }).join('') : '<div class="acc-banner" style="text-align:center;padding:30px;border-color:#1f6f3f;"><div style="color:#86efac;font-weight:700;font-size:15px;">✓ 当前未检测到异常调用行为</div><p class="muted" style="margin:8px 0 0;">持续监测鉴权爆破、超频刷量、多 IP 共享、费用激增等指标中</p></div>';
+}
+
+async function runAnomalyAction(act, btn) {
+  const val = btn.dataset.val || '';
+  if (act === 'view-account') { openAccountDrilldown(val); return; }
+  if (act === 'view-ip') {
+    setCallSub('global');
+    $('#callSearch').value = val;
+    $('#callStatusFilter').value = 'all';
+    renderCallsTable();
+    return;
+  }
+  if (act === 'dismiss') {
+    try {
+      const r = await api('anomalies/dismiss', { fp: btn.dataset.fp || '', lastTs: Number(btn.dataset.lasts) || 0 });
+      if (r.anomalies) { callsData = Object.assign({}, callsData || {}, { anomalies: r.anomalies }); renderAnomalies(); }
+    } catch (e) { handleCallError(e); }
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (act === 'block-ip') {
+      if (!confirm('确定封禁 IP「' + val + '」？封禁后该 IP 的全部请求将返回 403。')) { btn.disabled = false; return; }
+      const data = await api('abuse/block-ip', { ip: val, note: '异常检测处置' });
+      applyCallsPayload(data, false);
+      if (currentCallSub === 'anomalies') renderAnomalies();
+      return;
+    }
+    if (act === 'block-key') {
+      if (!confirm('确定封禁该密钥（' + (btn.dataset.mask || val.slice(0, 8)) + '）？')) { btn.disabled = false; return; }
+      const data = await api('abuse/block-key', { keyHash: val, keyMask: btn.dataset.mask || '', note: '异常检测处置' });
+      applyCallsPayload(data, false);
+      if (currentCallSub === 'anomalies') renderAnomalies();
+      return;
+    }
+    if (act === 'disable-user') {
+      if (!confirm('确定停用该账号？停用后该账号全部个人密钥立即返回 403（不影响封禁解封以外的数据）。')) { btn.disabled = false; return; }
+      await api('account/status', { userId: val, status: 'disabled' });
+      await loadAccounts(false);
+      await loadCalls(true);
+      renderAnomalies();
+      return;
+    }
+  } catch (e) { handleCallError(e); }
+  finally { btn.disabled = false; }
+}
+
+// 绑定风控新子面板事件
+document.querySelectorAll('.csub-btn').forEach((b) => b.addEventListener('click', () => setCallSub(b.dataset.csub)));
+$('#callUserSelect').addEventListener('change', () => { selectedCallUserId = $('#callUserSelect').value; $('#accCallIp').value = ''; accCallOffset = 0; loadAccountCalls(false); });
+$('#btnReloadUserList').addEventListener('click', async () => { await loadAccounts(true); populateCallUserSelect(); if (selectedCallUserId) loadAccountCalls(true); });
+$('#btnAccCallSearch').addEventListener('click', () => loadAccountCalls(false));
+$('#btnAccCallRefresh').addEventListener('click', () => loadAccountCalls(true));
+$('#btnAccCallReset').addEventListener('click', () => { $('#accCallIp').value = ''; $('#accCallQ').value = ''; $('#accCallStatus').value = 'all'; $('#accCallDays').value = '0'; loadAccountCalls(false); });
+$('#accCallIp').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAccountCalls(false); });
+$('#accCallQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAccountCalls(false); });
+$('#accCallPrev').addEventListener('click', () => { accCallOffset = Math.max(0, accCallOffset - ACC_PAGE_SIZE); loadAccountCalls(true); });
+$('#accCallNext').addEventListener('click', () => { accCallOffset += ACC_PAGE_SIZE; loadAccountCalls(true); });
+
+$('#panelCalls').addEventListener('click', async (ev) => {
+  const ab = ev.target.closest('button[data-acc-act]');
+  if (ab) {
+    const act = ab.dataset.accAct;
+    if (act === 'filterIp') { $('#accCallIp').value = ab.dataset.ip || ''; loadAccountCalls(false); return; }
+    ab.disabled = true;
+    try {
+      if (act === 'banAccount') {
+        if (!confirm('确定封禁账号 @' + (ab.dataset.name || '') + '？封禁后该账号所有 API Key 立即无法调用接口，可随时解封恢复。')) { ab.disabled = false; return; }
+        await api('account/status', { userId: ab.dataset.user || selectedCallUserId, status: 'disabled' });
+      } else if (act === 'unbanAccount') {
+        await api('account/status', { userId: ab.dataset.user || selectedCallUserId, status: 'active' });
+      } else if (act === 'blockIp') {
+        if (!confirm('确定封禁 IP「' + ab.dataset.ip + '」？该 IP 的所有请求将被拒绝（含同出口 IP 的其他用户）。')) { ab.disabled = false; return; }
+        await api('abuse/block-ip', { ip: ab.dataset.ip, note: '按账号风控封禁' });
+      } else if (act === 'unblockIp') {
+        await api('abuse/unblock-ip', { ip: ab.dataset.ip });
+      } else if (act === 'blockKey') {
+        if (!confirm('确定封禁密钥「' + (ab.dataset.mask || '') + '」？')) { ab.disabled = false; return; }
+        await api('abuse/block-key', { keyHash: ab.dataset.hash, keyMask: ab.dataset.mask || '', note: '按账号风控封禁' });
+      } else if (act === 'unblockKey') {
+        await api('abuse/unblock-key', { keyHash: ab.dataset.hash });
+      } else if (act === 'revokeKey') {
+        if (!confirm('确定永久撤销该账号的密钥「' + (ab.dataset.mask || '') + '」？此操作不可恢复。')) { ab.disabled = false; return; }
+        await api('account/key/revoke', { userId: ab.dataset.user, keyId: ab.dataset.key });
+      }
+      await loadAccounts(false);
+      await loadCalls(false);
+      await loadAccountCalls(true);
+    } catch (e) { handleCallError(e); }
+    finally { ab.disabled = false; }
+    return;
+  }
+  const anb = ev.target.closest('button[data-anom-act]');
+  if (anb) { runAnomalyAction(anb.dataset.anomAct, anb); }
+});
+
+$('#btnRefreshAnomalies').addEventListener('click', async () => { await loadCalls(true); renderAnomalies(); });
+$('#btnRestoreAnomalies').addEventListener('click', async () => {
+  try {
+    await api('anomalies/restore', {});
+    await loadCalls(true);
+    renderAnomalies();
+  } catch (e) { handleCallError(e); }
+});
 
 function switchTab(tab) {
   const allowed = ['overview', 'models', 'stats', 'calls', 'accounts', 'pricing', 'billing', 'docs'];
@@ -1023,6 +1382,7 @@ function switchTab(tab) {
   if (currentTab === 'calls') {
     if (callsData) applyCallsPayload(callsData, false);
     loadCalls(!callsData);
+    if (!accountsData) loadAccounts(false);
   }
   if (currentTab === 'accounts') loadAccounts(!!accountsData);
 }
@@ -1154,6 +1514,19 @@ $('#callsTable').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button[data-call-act]');
   if (!btn) return;
   const act = btn.dataset.callAct;
+  if (act === 'viewUser') { openAccountDrilldown(btn.dataset.user || ''); return; }
+  if (act === 'unblockIp') {
+    btn.disabled = true;
+    try { applyCallsPayload(await api('abuse/unblock-ip', { ip: btn.dataset.ip || '' }), false); }
+    catch (e) { handleCallError(e); btn.disabled = false; }
+    return;
+  }
+  if (act === 'unblockKey') {
+    btn.disabled = true;
+    try { applyCallsPayload(await api('abuse/unblock-key', { keyHash: btn.dataset.hash || '' }), false); }
+    catch (e) { handleCallError(e); btn.disabled = false; }
+    return;
+  }
   if (act === 'blockIp') {
     const ip = btn.dataset.ip || '';
     if (!confirm('确定封禁 IP「' + ip + '」？\n封禁后该 IP 的所有 /v1 请求都会返回 403（blocked_ip），可在本页下方解封。')) return;

@@ -290,6 +290,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   .model-grid { grid-template-columns: 1fr; }
   .topbar-right .btn-hide-m { display: none; }
 }
+
+.ip-card-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
+.ip-box { background:rgba(15,23,42,.55); border:1px solid var(--line); border-radius:12px; padding:13px 14px; }
+.ip-box.cur { border-color:rgba(52,211,153,.45); background:rgba(16,185,129,.06); }
+.agent-tab-bar { display:flex; gap:8px; flex-wrap:wrap; }
+.mono-sm { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; }
 </style>
 </head>
 <body>
@@ -310,8 +316,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     <button class="nav-item" data-nav="chat" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.4 8.4 0 01-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.4 8.4 0 013.8-.9h.5a8.5 8.5 0 018 8v.5z"/></svg>在线对话</button>
     <button class="nav-item" data-nav="models" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>模型广场</button>
 
+    <button class="nav-item" data-nav="agents" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="3"/><path d="M9 11l-2 2 2 2M15 11l2 2-2 2M9 2h6M12 2v4"/></svg>Codex / 智能体</button>
+
     <div class="nav-group-label">个人中心</div>
     <button class="nav-item" data-nav="billing" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12a2 2 0 012 2v16l-3-2-3 2-3-2-3 2-3-2-3 2V4a2 2 0 012-2z"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>费用账单<span class="lock-tag" id="lockBilling" hidden>登录</span></button>
+    <button class="nav-item" data-nav="logs" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16"/></svg>调用记录<span class="lock-tag" id="lockLogs" hidden>登录</span></button>
     <button class="nav-item" data-nav="keys" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3M17 6l3 3M14 9l2.5 2.5"/></svg>API 密钥<span class="lock-tag" id="lockKeys" hidden>登录</span></button>
     <button class="nav-item" data-nav="settings" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.32 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>账户设置<span class="lock-tag" id="lockSettings" hidden>登录</span></button>
 
@@ -540,6 +549,72 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
         </div>
       </section>
 
+      <!-- 调用记录与 IP -->
+      <section class="view" id="view-logs">
+        <div class="banner-tip">
+          <div>我的当前出口 IP：<b class="mono" id="logCurrentIp">—</b> · 下列 IP 为该账号近留存期内的请求来源 IP。若发现非本人使用的陌生 IP，可能是密钥被他人使用。</div>
+          <div class="flex"><button class="btn sm" type="button" data-nav="keys">检查并撤销密钥 →</button></div>
+        </div>
+
+        <div class="card card-pad" style="margin-bottom:16px;">
+          <div class="flex between wrap" style="gap:12px;">
+            <div class="flex wrap" style="gap:10px;">
+              <div class="flex"><label class="small muted" for="logDays">时间</label>
+                <select id="logDays" class="input" style="width:auto;padding:7px 10px;font-size:12.5px;">
+                  <option value="1">近 24 小时</option>
+                  <option value="7" selected>近 7 天</option>
+                  <option value="30">近 30 天</option>
+                  <option value="0">全部留存</option>
+                </select>
+              </div>
+              <select id="logStatus" class="input" style="width:auto;padding:7px 10px;font-size:12.5px;">
+                <option value="all">全部状态</option>
+                <option value="ok">成功（2xx）</option>
+                <option value="fail">失败（非 2xx）</option>
+                <option value="rate">限流（429）</option>
+                <option value="blocked">封禁/停用（403）</option>
+              </select>
+              <input id="logIp" class="input" style="width:130px;padding:7px 10px;font-size:12.5px;" placeholder="筛选 IP" />
+              <input id="logModel" class="input" style="width:140px;padding:7px 10px;font-size:12.5px;" placeholder="筛选模型名" />
+              <button class="btn sm primary" type="button" id="btnLogSearch">查询</button>
+            </div>
+            <div class="flex wrap">
+              <button class="btn sm" type="button" id="btnLogRefresh">刷新</button>
+              <button class="btn sm" type="button" id="btnLogCsv">导出 CSV</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="card stat-card"><div class="stat-label">区间请求次数</div><div class="stat-value tnum grad-text" id="logStatTotal">0</div><div class="stat-sub" id="logStatOk">成功 0 · 失败 0</div></div>
+          <div class="card stat-card"><div class="stat-label">来源 IP 数（去重）</div><div class="stat-value tnum" id="logStatIps">0</div><div class="stat-sub" id="logStatLastIp">最近 IP：—</div></div>
+          <div class="card stat-card"><div class="stat-label">被限流 / 封禁次数</div><div class="stat-value tnum" id="logStatBlocked">0</div><div class="stat-sub" id="logStatRateSub">限流 0 · 封禁 0</div></div>
+          <div class="card stat-card"><div class="stat-label">Token 合计（已统计）</div><div class="stat-value tnum" id="logStatTokens">0</div><div class="stat-sub" id="logStatCost">区间费用 ¥0.00</div></div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head"><div><h3 class="card-title">来源 IP 分布</h3><p class="card-sub">点击「筛选此 IP」可查看该 IP 的全部请求记录</p></div></div>
+          <div class="card-pad" id="logIpGrid" style="padding-top:6px;"></div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <div><h3 class="card-title">我的调用记录</h3><p class="card-sub">保留最近 300 次请求元数据（含时间、IP、模型、Token 与状态），不含对话内容</p></div>
+            <select id="logLimit" class="input" style="width:auto;padding:6px 10px;font-size:12px;"><option value="20">每页 20 条</option><option value="50">每页 50 条</option><option value="100">每页 100 条</option></select>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>时间</th><th>来源 IP / 客户端</th><th>模型 / 路径</th><th>Token（入/出）</th><th>状态</th><th>耗时</th><th style="text-align:right">费用</th></tr></thead>
+              <tbody id="logTbody"></tbody>
+            </table>
+          </div>
+          <div class="pager">
+            <span id="logPagerInfo">共 0 条</span>
+            <div class="flex"><button class="btn sm" type="button" id="logPrev">上一页</button><span id="logPageNum" style="padding:0 8px;">1 / 1</span><button class="btn sm" type="button" id="logNext">下一页</button></div>
+          </div>
+        </div>
+      </section>
+
       <!-- API 密钥 -->
       <section class="view" id="view-keys">
         <div class="banner-tip">
@@ -593,6 +668,94 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
                 <div class="field"><label>确认新密码</label><input class="input" type="password" id="pwNew2" required minlength="6" maxlength="128" autocomplete="new-password"></div>
                 <button class="btn primary" type="submit">更新密码</button>
               </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Codex / 智能体与本地调用 -->
+      <section class="view" id="view-agents">
+        <div class="card card-pad" style="margin-bottom:16px;background:linear-gradient(135deg,rgba(124,108,255,.14),rgba(34,211,238,.08));">
+          <div class="flex between wrap" style="gap:16px;">
+            <div style="max-width:720px;">
+              <h3 class="card-title" style="font-size:17px;">在本地电脑使用 Codex CLI 等智能体接入 ASTRA</h3>
+              <p class="muted small" style="margin:8px 0 0;line-height:1.7;">已支持 <b>/v1/responses</b>（Codex 默认协议）与 <b>/v1/chat/completions</b> 双向自动转换：即使上游只提供普通对话接口，也能自动桥接为 Codex 可识别的流式 Responses 事件，支持工具调用与 Token 计费统计。</p>
+            </div>
+            <div class="flex wrap"><span class="pill green">Responses API</span><span class="pill green">工具调用桥接</span><span class="pill">本地 127.0.0.1 调用</span></div>
+          </div>
+        </div>
+
+        <div class="card card-pad" style="margin-bottom:16px;">
+          <div class="flex between wrap" style="gap:14px;">
+            <div class="flex wrap" style="flex:1;min-width:240px;">
+              <label class="small muted" for="agentKeyInput" style="white-space:nowrap;">使用密钥</label>
+              <input id="agentKeyInput" type="password" class="input" placeholder="填入 sk-astra-...（留空则脚本运行时手动粘贴）" style="min-width:260px;flex:1;padding:8px 11px;font-size:12.5px;" autocomplete="off" />
+              <button class="btn sm" type="button" id="btnAgentFillKey">填入当前密钥</button>
+            </div>
+            <div class="flex">
+              <label class="small muted" for="agentModelSelect">默认模型</label>
+              <select id="agentModelSelect" class="input" style="width:auto;min-width:170px;padding:8px 10px;font-size:12.5px;"></select>
+            </div>
+          </div>
+          <p class="muted small" style="margin:10px 0 0;">安全提示：密钥只在您的浏览器本地替换进脚本预览和下载文件，不会上传到服务器保存。包含完整密钥的脚本请妥善保管，不要转发给他人。</p>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <div class="card-head">
+              <div><h3 class="card-title">方式一：Codex CLI 一键安装配置（推荐）</h3><p class="card-sub">自动安装 @openai/codex（国内镜像优先）、备份并合并 ~/.codex/config.toml、持久化环境变量</p></div>
+            </div>
+            <div class="card-pad">
+              <div class="agent-tab-bar">
+                <button class="btn sm primary" type="button" id="agentTabWin" data-agent-os="win">Windows（PowerShell）</button>
+                <button class="btn sm" type="button" id="agentTabUnix" data-agent-os="unix">macOS / Linux（终端）</button>
+              </div>
+              <div class="banner-tip" style="margin-top:12px;font-size:12px;">
+                <span id="agentCmdHint">在 PowerShell 中进入下载目录执行：powershell -ExecutionPolicy Bypass -File .\install-codex.ps1</span>
+              </div>
+              <div class="flex wrap" style="margin-bottom:12px;">
+                <button class="btn sm primary" type="button" id="btnAgentDownload">下载一键脚本</button>
+                <button class="btn sm" type="button" id="btnAgentCopyScript">复制完整脚本</button>
+                <button class="btn sm" type="button" id="btnAgentShowKey">预览中显示密钥</button>
+              </div>
+              <div class="doc-code"><pre id="agentScriptPreview" style="max-height:360px;overflow:auto;margin:0;"></pre></div>
+              <div style="margin-top:14px;">
+                <div class="small" style="font-weight:600;margin-bottom:6px;">或手动写入 ~/.codex/config.toml：</div>
+                <div class="doc-code" style="position:relative;"><button class="btn sm" type="button" id="btnCopyCodexToml" style="position:absolute;right:8px;top:8px;">复制</button><pre id="agentTomlPreview" style="margin:0;padding-top:34px;"></pre></div>
+                <p class="muted small" style="margin:8px 0 0;">配置后重启终端，运行 <code class="mono">codex</code> 即可使用；也可执行 <code class="mono">codex exec "帮我检查当前目录代码"</code> 测试。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-head">
+              <div><h3 class="card-title">方式二：本地 127.0.0.1 调用桥（Local Bridge）</h3><p class="card-sub">在您的电脑本地开启 OpenAI 兼容端口，适合只认本地地址的 IDE 插件、Dify、n8n、本地脚本</p></div>
+            </div>
+            <div class="card-pad">
+              <div class="flex wrap" style="margin-bottom:12px;">
+                <label class="small muted" for="localBridgePort">本地端口</label>
+                <input id="localBridgePort" type="number" min="1024" max="65535" value="8787" class="input" style="width:110px;padding:7px 10px;" />
+                <button class="btn sm primary" type="button" id="btnBridgeDownload">下载本地桥脚本</button>
+              </div>
+              <div class="doc-code"><pre id="localBridgeUsagePre" style="margin:0;"></pre></div>
+              <p class="muted small" style="margin:10px 0 0;">本地桥仅监听 <code class="mono">127.0.0.1</code>（本机回环地址，局域网其他设备无法访问），无需 Node 以外的任何依赖。本地工具里填 Base URL 为 <code class="mono">http://127.0.0.1:端口/v1</code>，API Key 任意填非空字符串即可。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head"><div><h3 class="card-title">其他常见智能体 / 客户端配置（OpenAI 兼容）</h3><p class="card-sub">Base URL 统一填 <span class="mono" id="agentBaseUrlLabel"></span>，支持 Chat Completions 与 Responses</p></div><button class="btn sm" type="button" id="btnAgentCopyBase">复制 Base URL</button></div>
+          <div class="card-pad" style="padding-top:6px;">
+            <div class="table-wrap">
+              <table class="tbl">
+                <thead><tr><th>智能体 / 客户端</th><th>接口模式</th><th>填写位置与参数</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr><td><b>Codex CLI</b></td><td>Responses</td><td class="small muted"><code class="mono">~/.codex/config.toml</code> 中 <code class="mono">wire_api = "responses"</code>（上方一键脚本已自动写好）</td><td><button class="btn sm" type="button" data-agent-copy="codex">复制配置片段</button></td></tr>
+                  <tr><td><b>VS Code Cline / Roo Code</b></td><td>Chat Completions</td><td class="small muted">Provider 选 <b>OpenAI Compatible</b> → Base URL 填 <code class="mono">/v1</code> 地址 → 填 API Key 与 Model ID</td><td><button class="btn sm" type="button" data-agent-copy="cline">复制配置片段</button></td></tr>
+                  <tr><td><b>Cursor / Cherry Studio</b></td><td>Chat Completions</td><td class="small muted">设置中开启 OpenAI Compatible / 自定义 OpenAI 渠道，覆盖 Base URL 并填入 Key 与模型名</td><td><button class="btn sm" type="button" data-agent-copy="cursor">复制配置片段</button></td></tr>
+                  <tr><td><b>OpenCode</b></td><td>Responses / Chat</td><td class="small muted">在 <code class="mono">opencode.json</code> 添加自定义 provider（使用 <code class="mono">@ai-sdk/openai-compatible</code> 或 <code class="mono">@ai-sdk/openai</code>）</td><td><button class="btn sm" type="button" data-agent-copy="opencode">复制 opencode.json</button></td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -753,6 +916,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     chat: { title: '在线对话', sub: '直接在网页中测试模型对话与推理效果', auth: false },
     models: { title: '模型广场', sub: '浏览全部在线模型与实时调用费率', auth: false },
     billing: { title: '费用账单', sub: '个人中心 · 用量统计、逐笔费用明细与 CSV 导出', auth: true },
+    logs: { title: '调用记录与 IP', sub: '个人中心 · 查看账号请求明细、来源 IP 分布与客户端类型', auth: true },
+    agents: { title: 'Codex / 本地智能体接入', sub: '一键安装配置 Codex CLI、本地 127.0.0.1 代理桥接与常见客户端接入', auth: false },
     keys: { title: 'API 密钥', sub: '创建、管理和撤销您的专属调用密钥', auth: true },
     settings: { title: '账户设置', sub: '个人中心 · 账户资料与登录密码修改', auth: true },
     docs: { title: '接入文档', sub: 'OpenAI 兼容接口说明、示例代码与计费规则', auth: false },
@@ -769,6 +934,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     view: 'overview',
     authMode: 'login',
     afterAuthView: null,
+    myLogs: { days: 7, status: 'all', ip: '', model: '', limit: 20, offset: 0, total: 0 },
+    agentOs: 'win',
+    agentShowKey: false,
+    agentScripts: {},
     model: 'auto',
     key: '',
     activeKeyId: '',
@@ -925,7 +1094,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     $('userAvatar').textContent = u ? u.username.slice(0, 1).toUpperCase() : '客';
     $('userMiniName').textContent = u ? u.username : '未登录';
     $('userMiniSub').textContent = u ? '已认证 · 点击查看设置' : '点击登录 / 注册';
-    $('lockBilling').hidden = !!u; $('lockKeys').hidden = !!u; $('lockSettings').hidden = !!u;
+    $('lockBilling').hidden = !!u; $('lockKeys').hidden = !!u; $('lockSettings').hidden = !!u; if ($('lockLogs')) $('lockLogs').hidden = !!u;
     const btn = $('btnTopAuth');
     if (u) {
       btn.textContent = '退出登录'; btn.classList.remove('primary');
@@ -966,6 +1135,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     if (state.view === 'models') renderModelsGrid();
     if (state.view === 'chat') { renderChatModelSelect(); renderChatKeyUi(); }
     if (state.view === 'settings') renderAcctSettings();
+    if (state.view === 'logs' && state.user) loadMyLogs(false);
+    if (state.view === 'agents') renderAgentView();
   }
 
   // ---------- 概览与 SVG 趋势图 ----------
@@ -1060,6 +1231,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
   function populateModelSelectors() {
     renderChatModelSelect();
     syncBillModelOptions();
+    syncAgentModelOptions();
   }
   function renderChatModelSelect() {
     const sel = $('chatModel');
@@ -1331,6 +1503,220 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     renderUserChrome(); renderOverview(); renderChatKeyUi();
     navigate('overview');
     toast('已安全退出登录');
+  }
+
+  // ---------- 我的调用记录与 IP ----------
+  async function loadMyLogs(keepPage) {
+    if (!state.user) return;
+    const m = state.myLogs;
+    if (!keepPage) m.offset = 0;
+    try {
+      const q = new URLSearchParams({ days: String(m.days), status: m.status, ip: m.ip, model: m.model, limit: String(m.limit), offset: String(m.offset) });
+      const j = await apiFetch('/account/api/calls?' + q.toString());
+      m.total = j.total || 0;
+      $('logCurrentIp').textContent = j.currentIp || '—';
+      const s = j.summary || {};
+      const cs = currencySymFromCode(j.currency || 'CNY');
+      $('logStatTotal').textContent = fmtNum(s.total);
+      $('logStatOk').textContent = `成功 ${s.ok || 0} · 失败 ${s.fail || 0}`;
+      $('logStatIps').textContent = fmtNum(s.uniqueIps);
+      $('logStatLastIp').textContent = '最近 IP：' + (s.lastIp || '—');
+      $('logStatBlocked').textContent = fmtNum((s.rateLimited || 0) + (s.blocked || 0));
+      $('logStatRateSub').textContent = `限流 ${s.rateLimited || 0} · 封禁/403 ${s.blocked || 0}`;
+      $('logStatTokens').textContent = fmtTokens(s.tokens || 0);
+      $('logStatCost').textContent = '区间计费 ' + fmtMoney(s.cost || 0, cs);
+
+      const ips = j.ips || [];
+      $('logIpGrid').innerHTML = ips.length ? `<div class="ip-card-grid">${ips.map((it) => `<div class="ip-box${it.isCurrent ? ' cur' : ''}">
+        <div class="flex between" style="margin-bottom:6px;"><span class="mono" style="font-weight:700;">${esc(it.ip)}</span><span>${it.isCurrent ? '<span class="pill green">当前 IP</span>' : ''}${it.blocked ? '<span class="pill red">已封禁</span>' : ''}</span></div>
+        <div class="small muted">请求 <b style="color:var(--text);">${it.count}</b> 次 · 成功 ${it.okCount} 次</div>
+        <div class="small muted" style="margin-top:4px;">最近：${fmtDate(it.lastSeen, true)}</div>
+        <div class="small muted" style="margin-top:4px;font-size:11.5px;word-break:break-all;">模型：${esc((it.models || []).join('、') || '—')}</div>
+        <div class="flex between" style="margin-top:10px;"><span></span><button class="btn sm" type="button" data-log-filter-ip="${esc(it.ip)}">筛选此 IP</button></div>
+      </div>`).join('')}</div>` : '<p class="muted small">当前时间范围内还没有来源 IP 记录，发起一次调用后会自动统计。</p>';
+
+      const rows = j.records || [];
+      $('logTbody').innerHTML = rows.length ? rows.map((r) => {
+        const t = r.tokens || {};
+        const tin = t.input || 0, tout = t.output || 0;
+        let stHtml = '';
+        if (r.rateLimited || r.status === 429) stHtml = `<span class="pill">限流 ${r.status}</span>`;
+        else if (r.blocked || r.status === 403) stHtml = `<span class="pill red">封禁/拒绝 ${r.status}</span>`;
+        else if (r.ok) stHtml = `<span class="pill green">成功 ${r.status}</span>`;
+        else stHtml = `<span class="pill red">失败 ${r.status}</span>`;
+        const mtxt = r.resolvedModel && r.resolvedModel !== r.model ? `${r.model} → ${r.resolvedModel}` : (r.model || r.path || '—');
+        return `<tr>
+          <td class="mono" style="font-size:11.8px;white-space:nowrap;">${fmtDate(r.ts, true)}</td>
+          <td><div class="mono" style="font-weight:600;">${esc(r.ip || '—')}</div><div class="small muted">${esc(r.uaLabel || '')} · ${esc(r.keyMask || '')}</div></td>
+          <td><div class="mono" style="font-size:12px;">${esc(mtxt)}</div><div class="small muted">${esc(r.path || '')}${r.stream ? ' · 流式' : ''}${r.error ? `<div style="color:#fca5a5;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.error)}">${esc(r.error)}</div>` : ''}</div></td>
+          <td class="tnum mono" style="font-size:12px;"><span style="color:#93c5fd;">${fmtNum(tin)}</span> / <span style="color:#86efac;">${fmtNum(tout)}</span></td>
+          <td>${stHtml}</td>
+          <td class="tnum small muted">${(r.ms || 0) >= 1000 ? ((r.ms / 1000).toFixed(1) + 's') : ((r.ms || 0) + 'ms')}</td>
+          <td class="tnum mono" style="text-align:right;">${r.cost > 0 ? fmtMoney(r.cost, cs) : '<span class="muted">—</span>'}</td>
+        </tr>`;
+      }).join('') : `<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--muted);">当前筛选条件下暂无调用记录</td></tr>`;
+
+      const pages = Math.max(1, Math.ceil(m.total / m.limit));
+      $('logPagerInfo').textContent = `共 ${fmtNum(m.total)} 条记录 · 每页 ${m.limit} 条`;
+      $('logPageNum').textContent = `${Math.floor(m.offset / m.limit) + 1} / ${pages}`;
+      $('logPrev').disabled = m.offset <= 0;
+      $('logNext').disabled = m.offset + m.limit >= m.total;
+    } catch (e) { toast(e.message || '加载调用记录失败'); }
+  }
+
+  // ---------- Codex / 本地智能体页面 ----------
+  function syncAgentModelOptions() {
+    const sel = $('agentModelSelect');
+    if (!sel) return;
+    const all = [...new Set(['auto', ...state.models.filter((m) => m !== 'auto')])];
+    const cur = sel.value || 'auto';
+    sel.innerHTML = all.map((m) => `<option value="${esc(m)}">${esc(m)}${m === 'auto' ? '（智能路由）' : ''}</option>`).join('');
+    sel.value = all.includes(cur) ? cur : 'auto';
+  }
+
+  async function ensureAgentScripts() {
+    const need = ['install-codex.ps1', 'install-codex.sh', 'astra-local-bridge.mjs'].filter((k) => !state.agentScripts[k]);
+    if (!need.length) return;
+    await Promise.all(need.map(async (k) => {
+      const r = await fetch('/tools/' + k);
+      state.agentScripts[k] = await r.text();
+    }));
+  }
+
+  function currentAgentKey() { return ($('agentKeyInput') && $('agentKeyInput').value || '').trim(); }
+  function currentAgentModel() { return ($('agentModelSelect') && $('agentModelSelect').value) || 'auto'; }
+  function maskTokenInText(txt, key) {
+    if (!key) return txt;
+    const masked = key.length > 14 ? (key.slice(0, 10) + '••••••••' + key.slice(-4)) : '••••••';
+    return txt.split(key).join(masked);
+  }
+  function buildScript(kind, includeKey) {
+    const name = kind === 'win' ? 'install-codex.ps1' : (kind === 'unix' ? 'install-codex.sh' : 'astra-local-bridge.mjs');
+    let txt = state.agentScripts[name] || '';
+    const base = location.origin + '/v1';
+    const port = String(($('localBridgePort') && $('localBridgePort').value) || '8787').replace(/[^0-9]/g, '') || '8787';
+    txt = txt.split('__ASTRA_BASE_URL__').join(base).split('__ASTRA_PORT__').join(port).split('__ASTRA_MODEL__').join(currentAgentModel());
+    const key = currentAgentKey();
+    if (includeKey && key) txt = txt.split('__ASTRA_API_KEY__').join(key);
+    else if (!includeKey && key) txt = maskTokenInText(txt.split('__ASTRA_API_KEY__').join(key), key);
+    return txt;
+  }
+
+  function codexTomlText() {
+    const base = location.origin + '/v1';
+    const model = currentAgentModel();
+    return [
+      `model_provider = "astra"`, `model = "${model}"`, '',
+      '[model_providers.astra]', 'name = "ASTRA Relay"', `base_url = "${base}"`,
+      'env_key = "ASTRA_RELAY_KEY"', 'wire_api = "responses"', ''
+    ].join('\n');
+  }
+
+  function renderAgentPreviews() {
+    if (!$('agentScriptPreview') || !Object.keys(state.agentScripts).length) return;
+    const win = state.agentOs === 'win';
+    $('agentTabWin').classList.toggle('primary', win);
+    $('agentTabUnix').classList.toggle('primary', !win);
+    $('agentCmdHint').textContent = win
+      ? '下载后在文件右键「使用 PowerShell 运行」，或在终端执行：powershell -ExecutionPolicy Bypass -File .\\install-codex.ps1'
+      : '下载后在终端执行：bash install-codex.sh （已安装过 Codex 可加参数 --skip-install）';
+    $('agentScriptPreview').textContent = buildScript(win ? 'win' : 'unix', false);
+    $('agentTomlPreview').textContent = codexTomlText();
+    $('btnAgentShowKey').textContent = state.agentShowKey ? '隐藏预览密钥' : '预览中显示密钥';
+    if (state.agentShowKey && currentAgentKey()) $('agentScriptPreview').textContent = buildScript(win ? 'win' : 'unix', true);
+    const port = String(($('localBridgePort') && $('localBridgePort').value) || '8787');
+    $('localBridgeUsagePre').textContent = [
+      `# 1. 下载后在脚本所在目录运行（需要本机装有 Node.js 18+）`,
+      `node astra-local-bridge.mjs`,
+      ``,
+      `# 2. 在本地工具里填写：`,
+      `Base URL: http://127.0.0.1:${port}/v1`,
+      `API Key : 任意非空字符串（密钥已由本地桥自动注入）`,
+    ].join('\n');
+    $('agentBaseUrlLabel').textContent = location.origin + '/v1';
+  }
+
+  function renderAgentView() {
+    syncAgentModelOptions();
+    const input = $('agentKeyInput');
+    if (input && !input.dataset.touched && !input.value && state.key) input.value = state.key;
+    ensureAgentScripts().then(renderAgentPreviews).catch(() => toast('脚本模板加载失败，请稍后刷新重试'));
+  }
+
+  function downloadTextFile(filename, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  function bindLogsAgents() {
+    $('btnLogSearch').addEventListener('click', () => {
+      state.myLogs.days = Number($('logDays').value) || 0;
+      state.myLogs.status = $('logStatus').value || 'all';
+      state.myLogs.ip = ($('logIp').value || '').trim();
+      state.myLogs.model = ($('logModel').value || '').trim();
+      loadMyLogs(false);
+    });
+    $('btnLogRefresh').addEventListener('click', () => loadMyLogs(true));
+    $('btnLogCsv').addEventListener('click', () => {
+      const m = state.myLogs;
+      const q = new URLSearchParams({ format: 'csv', days: String(m.days), status: m.status, ip: m.ip, model: m.model });
+      const a = document.createElement('a');
+      a.href = '/account/api/calls?' + q.toString(); a.download = 'astra-calls.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      toast('正在导出调用记录 CSV（含来源 IP）');
+    });
+    $('logIp').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnLogSearch').click(); });
+    $('logModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnLogSearch').click(); });
+    $('logLimit').addEventListener('change', () => { state.myLogs.limit = Number($('logLimit').value) || 20; loadMyLogs(false); });
+    $('logPrev').addEventListener('click', () => { state.myLogs.offset = Math.max(0, state.myLogs.offset - state.myLogs.limit); loadMyLogs(true); });
+    $('logNext').addEventListener('click', () => { state.myLogs.offset += state.myLogs.limit; loadMyLogs(true); });
+    $('logIpGrid').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-log-filter-ip]');
+      if (!b) return;
+      $('logIp').value = b.dataset.logFilterIp;
+      state.myLogs.ip = b.dataset.logFilterIp;
+      loadMyLogs(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    $('agentKeyInput').addEventListener('input', () => { $('agentKeyInput').dataset.touched = '1'; renderAgentPreviews(); });
+    $('btnAgentFillKey').addEventListener('click', () => {
+      if (!state.user) { toast('请先登录获取密钥'); openAuthModal('login'); return; }
+      if (!state.key) { toast('当前没有本机已存密钥，请先在「API 密钥」创建或粘贴完整密钥'); $('agentKeyInput').focus(); return; }
+      $('agentKeyInput').value = state.key; $('agentKeyInput').dataset.touched = '1';
+      renderAgentPreviews(); toast('已填入当前密钥');
+    });
+    $('agentModelSelect').addEventListener('change', renderAgentPreviews);
+    document.querySelectorAll('[data-agent-os]').forEach((b) => b.addEventListener('click', () => { state.agentOs = b.dataset.agentOs; renderAgentPreviews(); }));
+    $('localBridgePort').addEventListener('input', renderAgentPreviews);
+    $('btnAgentShowKey').addEventListener('click', () => { state.agentShowKey = !state.agentShowKey; renderAgentPreviews(); });
+    $('btnAgentDownload').addEventListener('click', () => {
+      const win = state.agentOs === 'win';
+      downloadTextFile(win ? 'install-codex.ps1' : 'install-codex.sh', buildScript(win ? 'win' : 'unix', true));
+      toast('脚本已下载，包含您填写的模型与密钥配置');
+    });
+    $('btnAgentCopyScript').addEventListener('click', () => copyText(buildScript(state.agentOs === 'win' ? 'win' : 'unix', true), '完整脚本已复制（已自动填入密钥）'));
+    $('btnCopyCodexToml').addEventListener('click', () => copyText(codexTomlText(), 'config.toml 片段已复制'));
+    $('btnBridgeDownload').addEventListener('click', async () => {
+      await ensureAgentScripts();
+      downloadTextFile('astra-local-bridge.mjs', buildScript('bridge', true));
+      toast('本地桥脚本已下载');
+    });
+    $('btnAgentCopyBase').addEventListener('click', () => copyText(location.origin + '/v1', 'Base URL 已复制'));
+    document.querySelectorAll('[data-agent-copy]').forEach((b) => b.addEventListener('click', () => {
+      const base = location.origin + '/v1', model = currentAgentModel();
+      const k = b.dataset.agentCopy;
+      let txt = '';
+      if (k === 'codex') txt = codexTomlText() + '\n# 并设置环境变量 ASTRA_RELAY_KEY 为您的 API Key\n';
+      else if (k === 'cline') txt = 'API Provider: OpenAI Compatible\nBase URL: ' + base + '\nAPI Key: ' + (currentAgentKey() || '<填入你的 ASTRA API Key>') + '\nModel ID: ' + model + '\n';
+      else if (k === 'cursor') txt = 'Base URL: ' + base + '\nAPI Key: ' + (currentAgentKey() || '<填入你的 ASTRA API Key>') + '\nModel: ' + model + '\n';
+      else if (k === 'opencode') txt = JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: { astra: { npm: '@ai-sdk/openai-compatible', name: 'ASTRA Relay', options: { baseURL: base }, models: { [model]: { name: model } } } } }, null, 2) + '\n';
+      copyText(txt, '配置片段已复制');
+    }));
   }
 
   // ---------- 通用确认弹窗 ----------
@@ -1746,10 +2132,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
     }
     state.view = initialView;
     bindEvents();
+    bindLogsAgents();
     renderMessages(); setAbortUi(); renderDocs();
     applyView();
     await loadHealth();
     await refreshAccount(true);
+    applyView();
     if (VIEWS[initialView].auth && !state.user) {
       state.afterAuthView = initialView;
       state.view = 'overview'; history.replaceState(null, '', '#overview'); applyView();

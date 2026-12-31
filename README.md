@@ -80,3 +80,12 @@ node server.js
 ```
 
 镜像：`ghcr.io/ly194589/astra-relay:latest`（GitHub Actions 自动构建，linux/amd64）。
+
+## 调用记录风控、异常检测与 Codex 本地智能体接入
+
+- 账号级调用记录：每个账号独立持久化最近 300 次 `/v1/*` 请求元数据（`user.recentCalls`，含来源 IP、客户端 UA、模型、状态与 Token，不受全站 `callLog` 2000 条滚动或清空影响）。封禁/停用拦截的请求也会归因记录到对应账号。
+- 用户接口：`GET /account/api/calls`（支持 `days/status/ip/model/limit/offset` 过滤，`format=csv` 导出含 IP 的 CSV），仅返回当前登录账号自己的记录，不暴露 Key 指纹。
+- 管理接口：`GET /admin/api/calls?userId=...`（按账号下钻查询，返回 `account`、`ips` 与记录）、`/admin/api/anomalies`、`POST /admin/api/anomalies/dismiss`、`POST /admin/api/anomalies/restore`；解封 Key 支持按 `id` 或 `keyHash`。
+- 异常检测规则：鉴权爆破（10 分钟 ≥12 次 401）、频繁限流（10 分钟 ≥8 次 429）、单账号多 IP（30 分钟 ≥5 个 IP）、费用激增、高错误率与封禁后持续重试；告警自带封禁/停用/忽略等一键处置入口，不自动误封。
+- Responses 双向桥接：`/v1/responses` 在上游不支持（404/405/接口停用等）时自动转换为 `/v1/chat/completions`，请求、非流式 JSON 与流式 SSE 事件、工具调用与 usage 统计均双向转换。
+- 工具脚本下载（静态模板，浏览器本地替换密钥）：`GET /tools/install-codex.ps1`、`GET /tools/install-codex.sh`、`GET /tools/astra-local-bridge.mjs`（本地 127.0.0.1 OpenAI 兼容转发桥）。
