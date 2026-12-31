@@ -1,5 +1,6 @@
 // astra-relay — 极简 OpenAI 兼容多源中转 + 管理后台（单文件 Node 服务，无第三方依赖）
 //
+// 用户前台（浏览器打开 /）：在线对话、模型列表、接入文档，调用 /v1 接口
 // 公开接口（需客户端密钥）：
 //   GET  /health
 //   GET  /v1/models
@@ -1892,6 +1893,8 @@ async function handleProxy(req, res, u, access) {
 
 let ADMIN_HTML = null;
 try { ADMIN_HTML = fs.readFileSync(path.join(HERE, 'admin.html'), 'utf8'); } catch { ADMIN_HTML = '<h1>admin.html missing</h1>'; }
+let INDEX_HTML = null;
+try { INDEX_HTML = fs.readFileSync(path.join(HERE, 'index.html'), 'utf8'); } catch { INDEX_HTML = '<h1>index.html missing</h1>'; }
 
 const server = http.createServer(async (req, res) => {
   const started = Date.now();
@@ -1906,7 +1909,13 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/health')) {
+    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/chat' || u.pathname === '/models' || u.pathname === '/docs')) {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(INDEX_HTML);
+    }
+
+    if (req.method === 'GET' && u.pathname === '/health') {
       status = 200;
       const enabled = enabledModels();
       return sendJson(res, 200, {

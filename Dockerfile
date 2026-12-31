@@ -2,7 +2,7 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-COPY package.json server.js admin.html ./
+COPY package.json server.js admin.html index.html ./
 
 ENV NODE_ENV=production \
     PORT=8080
