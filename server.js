@@ -891,12 +891,51 @@ const growthStore = new GrowthStore(path.join(DATA_DIR, 'growth.json'), {
   identitySecret: accounts.secret,
   onSave: () => markKvDirty('growth.json'),
 });
+// 管理员账号（ADMIN_PASSWORD）同时作为前台账号 `admin`，保证后台/前台都可登录。
+ensureAdminFrontendAccount({ syncPassword: true });
 
 function registrationOpen() { return accounts.allowRegistration !== false; }
 function findAccountById(id) { return accounts.users.find((u) => u.id === id) || null; }
 function findAccountByUsername(username) {
   const lower = normalizeUsername(username).toLowerCase();
   return accounts.users.find((u) => u.usernameLower === lower) || null;
+}
+
+// 管理员后台密码（ADMIN_PASSWORD）对应的前台账号统一为 `admin`：
+// 启动时确保该账号存在且启用；后台登录后同时下发前台会话，前台也可用同一密码登录。
+function ensureAdminFrontendAccount(opts = {}) {
+  const pw = getAdminPassword();
+  if (!pw) return null;
+  let user = findAccountByUsername('admin');
+  let changed = false;
+  if (!user) {
+    user = {
+      id: newAccountId('u'),
+      username: 'admin',
+      usernameLower: 'admin',
+      passwordHash: hashPassword(pw),
+      status: 'active',
+      email: '',
+      emailVerifiedAt: 0,
+      createdAt: Date.now(),
+      lastLoginAt: 0,
+      keys: [],
+      usage: normalizeUserUsage(null),
+      recentCalls: [],
+    };
+    accounts.users.push(user);
+    changed = true;
+  } else {
+    if (user.status !== 'active') { user.status = 'active'; changed = true; }
+    if (opts.syncPassword && !verifyPassword(pw, user.passwordHash)) {
+      user.passwordHash = hashPassword(pw);
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { saveAccountsNow(); } catch (e) { console.error('[astra-relay] 写管理员前台账号失败:', e.message); }
+  }
+  return user;
 }
 
 function normalizeEmail(value) {
@@ -1981,9 +2020,17 @@ async function handleAdminApi(req, res, u) {
     if (!body || typeof body.password !== 'string') return sendJson(res, 400, { error: { message: '缺少 password' } });
     if (!safeEq(body.password.trim(), getAdminPassword())) return sendJson(res, 401, { error: { message: '密码不正确' } });
     const token = createAdminSession();
+    const adminUser = ensureAdminFrontendAccount({ syncPassword: true });
+    const setCookies = [adminSessionCookie(req, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)), legacyAdminCookieClear(req)];
+    if (adminUser) {
+      adminUser.lastLoginAt = Date.now();
+      saveAccountsSoon();
+      const exp = Date.now() + SESSION_TTL_MS;
+      setCookies.push(sessionCookieHeader(req, signSession(adminUser.id, exp), Math.floor(SESSION_TTL_MS / 1000)));
+    }
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
-      'set-cookie': [adminSessionCookie(req, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)), legacyAdminCookieClear(req)],
+      'set-cookie': setCookies,
       ...CORS,
     });
     return res.end(JSON.stringify({ ok: true }));
@@ -1994,7 +2041,7 @@ async function handleAdminApi(req, res, u) {
     if (hash) adminSessions.delete(hash);
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
-      'set-cookie': [adminSessionCookie(req, '', 0), legacyAdminCookieClear(req)],
+      'set-cookie': [adminSessionCookie(req, '', 0), legacyAdminCookieClear(req), sessionCookieHeader(req, '', 0)],
       ...CORS,
     });
     return res.end(JSON.stringify({ ok: true }));
@@ -2690,10 +2737,16 @@ async function handleAccountApi(req, res, u) {
     }
     const username = normalizeUsername(body.username);
     const password = typeof body.password === 'string' ? body.password : '';
-    const user = username ? findAccountByUsername(username) : null;
+    let user = username ? findAccountByUsername(username) : null;
     let ok = false;
     if (user) ok = verifyPassword(password, user.passwordHash);
     else burnPasswordCheck(password);
+    // 管理员账号统一入口：用户名 admin + 管理后台密码（ADMIN_PASSWORD）可直接登录前台。
+    const adminPw = getAdminPassword();
+    if (!ok && adminPw && username.toLowerCase() === 'admin' && safeEq(password.trim(), adminPw)) {
+      const adminUser = ensureAdminFrontendAccount({ syncPassword: true });
+      if (adminUser) { user = adminUser; ok = true; }
+    }
     if (!user || !ok) {
       noteLoginFailure(ip);
       return sendJson(res, 401, { error: { message: '用户名或密码不正确' } });
