@@ -2583,7 +2583,12 @@ async function handleAccountApi(req, res, u) {
       currency: (config.pricing && config.pricing.currency) || 'CNY',
       currencySymbol: currencySymbol((config.pricing && config.pricing.currency) || 'CNY'),
       summary: summarizeLedgerRows(rows),
-      records: rows.slice(offset, offset + limit),
+      records: rows.slice(offset, offset + limit).map((r) => ({
+        ts: r.ts, model: r.model, requestedModel: r.requestedModel, keyMask: r.keyMask || '',
+        tokens: r.tokens || { input: 0, output: 0, total: 0 }, rates: r.rates || {},
+        status: r.status, ms: r.ms || 0, cost: Number(r.cost) || 0, walletOffset: Number(r.walletOffset) || 0,
+        currency: r.currency || 'CNY',
+      })),
       total: rows.length, offset, limit,
       pricing: publicPricing(),
     });
@@ -2606,7 +2611,7 @@ async function handleAccountApi(req, res, u) {
           new Date(r.ts + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' '),
           clientLabelFromUa(r.ua), r.ip || '', r.resolvedModel || r.model || '', r.path || '',
           t.input || 0, t.output || 0, t.total || 0, r.status, r.ms || 0,
-          (Number(r.cost) || 0).toFixed(8).replace(/\.?0+$/, '') || '0', r.keyMask || '', r.error || (r.blocked ? '已拦截' : ''),
+          (Number(r.cost) || 0).toFixed(8).replace(/\.?0+$/, '') || '0', r.keyMask || '', publicCallErrorText(r) || (r.blocked ? '已拦截' : ''),
         ].map(escCsv).join(','));
       }
       const csv = '\uFEFF' + lines.join('\r\n');
@@ -3163,15 +3168,19 @@ async function tryResponsesWithCodexIdentity(source, ctx) {
     }
     let sseTail = '';
     const sseDecoder = new TextDecoder('utf-8');
+    const sseSanitizer = createSseSanitizer('/v1/responses');
     try {
       if (r.body) {
         for await (const chunk of r.body) {
           if (res.writableEnded) break;
-          res.write(chunk);
           sseTail = (sseTail + sseDecoder.decode(chunk, { stream: true })).slice(-65536);
+          const outChunk = sseSanitizer.push(chunk);
+          if (outChunk) res.write(outChunk);
         }
       }
       sseTail = (sseTail + sseDecoder.decode()).slice(-65536);
+      const sseOutTail = sseSanitizer.flush();
+      if (sseOutTail) res.write(sseOutTail);
     } catch {}
     try { res.end(); } catch {}
     return { done: true, streamed: true, ms: Date.now() - started, note: 'responses codex-header retry stream', usage: usageFromText(sseTail) };
@@ -3268,7 +3277,112 @@ async function trySourceViaResponses(source, ctx) {
   return { done: true, ms: Date.now() - started, note: 'responses bridge json', usage: usageFromObj(chat.usage) };
 }
 
-// 返回：{ done:true } 表示已经给客户端写完响应（成功或透传客户端错误）
+// 对外错误脱敏：客户端只看到通用错误，不暴露上游源、地址、账号、原始报错文本
+function publicProxyErrorInfo(status) {
+  const s = Number(status) || 0;
+  if (s === 400) return { status: 400, message: '请求无效或当前模型不支持该请求，请检查请求参数后重试。', type: 'invalid_request_error', code: 'invalid_request' };
+  if (s === 413) return { status: 413, message: '请求内容过大，请缩减后重试。', type: 'invalid_request_error', code: 'request_too_large' };
+  if (s === 415) return { status: 415, message: '不支持的请求格式，请使用 JSON 请求体。', type: 'invalid_request_error', code: 'unsupported_media_type' };
+  if (s === 422) return { status: 422, message: '请求参数无法处理，请检查后重试。', type: 'invalid_request_error', code: 'unprocessable_request' };
+  if (s === 429) return { status: 429, message: '请求过于频繁，请稍后重试。', type: 'rate_limit_error', code: 'rate_limited' };
+  if (s === 503) return { status: 503, message: '模型服务暂时不可用，请稍后重试。', type: 'api_error', code: 'service_unavailable' };
+  return { status: 502, message: '模型服务暂时不可用，请稍后重试。', type: 'api_error', code: 'service_unavailable' };
+}
+
+function sendPublicProxyError(res, status, overrideMessage, overrideType, overrideCode) {
+  const info = publicProxyErrorInfo(status);
+  if (res.headersSent) return info;
+  try { res.removeHeader('x-astra-source'); res.removeHeader('x-astra-model'); } catch {}
+  sendJson(res, info.status, {
+    error: {
+      message: overrideMessage || info.message,
+      type: overrideType || info.type,
+      code: overrideCode || info.code,
+    },
+  });
+  return info;
+}
+
+function publicCallErrorText(r) {
+  if (!r || r.ok) return '';
+  const s = Number(r.status) || 0;
+  if (r.rateLimited || s === 429) return '请求过于频繁，请稍后重试。';
+  if (r.blocked) return '请求因风控策略被拒绝。';
+  if (s === 400 || s === 422) return '请求无效，请检查请求参数后重试。';
+  if (s === 401) return '鉴权失败，请检查 API 密钥。';
+  if (s === 403) return '请求被拒绝。';
+  if (s === 404) return '请求的模型或接口不存在。';
+  if (s === 413) return '请求内容过大，请缩减后重试。';
+  if (s === 415) return '不支持的请求格式，请使用 JSON 请求体。';
+  if (s >= 500 || s === 0) return '模型服务暂时不可用，请稍后重试。';
+  return '请求失败，请稍后重试。';
+}
+
+// 流式响应里若上游把错误写进 SSE 事件，替换成通用错误，不把原始事件转给客户端
+function createSseSanitizer(pathname) {
+  const decoder = new TextDecoder('utf-8');
+  const isResponses = String(pathname || '').endsWith('/responses');
+  let buf = '';
+  let failed = false;
+  const genericErrorBlock = () => {
+    const err = { message: '模型服务暂时不可用，请稍后重试。', type: 'api_error', code: 'service_unavailable' };
+    if (isResponses) return `event: error\ndata: ${JSON.stringify({ type: 'error', error: err })}\n\n`;
+    return `data: ${JSON.stringify({ error: err })}\n\n`;
+  };
+  const looksLikeError = (evName, dataLines) => {
+    if (evName === 'error') return true;
+    for (const d of dataLines) {
+      if (!d || d === '[DONE]') continue;
+      try {
+        const j = JSON.parse(d);
+        const type = String((j && j.type) || evName || '');
+        if (type === 'error' || type === 'response.failed') return true;
+        if (j && j.error && !j.choices && !j.output && !j.data && j.object !== 'list') return true;
+      } catch {}
+    }
+    return false;
+  };
+  const processBlock = (block) => {
+    if (failed) {
+      if (/^data:\s*\[DONE\]\s*$/.test(block.trim())) return block + '\n\n';
+      return '';
+    }
+    let evName = '';
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      const t = line.trimStart();
+      if (t.startsWith('event:')) evName = t.slice(6).trim();
+      else if (t.startsWith('data:')) dataLines.push(t.slice(5).trim());
+    }
+    if (looksLikeError(evName, dataLines)) {
+      failed = true;
+      return genericErrorBlock();
+    }
+    return block + '\n\n';
+  };
+  return {
+    push(chunk) {
+      buf += decoder.decode(chunk, { stream: true });
+      let out = '';
+      let m;
+      while ((m = buf.match(/\r?\n\r?\n/))) {
+        const block = buf.slice(0, m.index);
+        buf = buf.slice(m.index + m[0].length);
+        out += processBlock(block);
+      }
+      return out;
+    },
+    flush() {
+      buf += decoder.decode();
+      if (!buf.trim()) { buf = ''; return ''; }
+      const out = processBlock(buf);
+      buf = '';
+      return out;
+    },
+  };
+}
+
+// 返回：{ done:true } 表示已经给客户端写完响应（成功或脱敏后的客户端错误）
 //       { fail:true, error, status } 表示这个源不可用，可以换下一个
 async function trySource(source, ctx) {
   const { pathname, search, rawBody, payload, req, res } = ctx;
@@ -3355,11 +3469,7 @@ async function trySource(source, ctx) {
         clearTimeout(timer);
         return { fail: true, status: r.status, error: `HTTP ${r.status}: ${String(text).replace(/\s+/g, ' ').slice(0, 200)}`, retryable: false };
       }
-      const ct = r.headers.get('content-type') || 'application/json; charset=utf-8';
-      if (!res.headersSent) {
-        res.writeHead(r.status, { 'content-type': ct, ...CORS });
-        res.end(text);
-      }
+      sendPublicProxyError(res, r.status);
       return { done: true, passthrough: true, ms: Date.now() - started };
     }
 
@@ -3378,15 +3488,19 @@ async function trySource(source, ctx) {
         }
         let sseTail = '';
         const sseDecoder = new TextDecoder('utf-8');
+        const sseSanitizer = createSseSanitizer(pathname);
         try {
           if (r.body) {
             for await (const chunk of r.body) {
               if (res.writableEnded) break;
-              res.write(chunk);
               sseTail = (sseTail + sseDecoder.decode(chunk, { stream: true })).slice(-65536);
+              const outChunk = sseSanitizer.push(chunk);
+              if (outChunk) res.write(outChunk);
             }
           }
           sseTail = (sseTail + sseDecoder.decode()).slice(-65536);
+          const sseOutTail = sseSanitizer.flush();
+          if (sseOutTail) res.write(sseOutTail);
         } catch (e) {
           // 流已经开始，无法切换；直接收尾
         }
@@ -3589,7 +3703,11 @@ function userCallsPayload(user, sp, req) {
   const ips = aggregateIpsFromCalls(periodAll, myIp).slice(0, 40);
   const records = filtered.slice(offset, offset + limit).map((r) => {
     const pub = {};
-    for (const k of Object.keys(r)) if (k !== 'keyHash') pub[k] = r[k];
+    for (const k of Object.keys(r)) {
+      if (k === 'keyHash' || k === 'source' || k === 'error') continue;
+      pub[k] = r[k];
+    }
+    pub.error = publicCallErrorText(r);
     pub.ipBlocked = isIpBlocked(r.ip);
     pub.uaLabel = clientLabelFromUa(r.ua);
     return pub;
@@ -4069,6 +4187,7 @@ async function pipeChatStreamAsResponsesSSE(upstreamBody, res, fallbackModel) {
   };
 
   let doneFlag = false;
+  let streamFailed = false;
   try {
     if (upstreamBody) {
       for await (const chunk of upstreamBody) {
@@ -4079,7 +4198,7 @@ async function pipeChatStreamAsResponsesSSE(upstreamBody, res, fallbackModel) {
           if (j.id && String(j.id).length > 0 && !headersSent) id = 'resp_' + crypto.createHash('sha256').update(String(j.id)).digest('hex').slice(0, 24);
           if (j.created && !headersSent) created = Number(j.created) || created;
           if (j.model && !headersSent) model = String(j.model);
-          if (j.error) { finishReason = 'stop'; return; }
+          if (j.error || type === 'error') { streamFailed = true; finishReason = 'stop'; return; }
           if (j.usage) usage = j.usage;
           const ch = Array.isArray(j.choices) ? j.choices[0] : null;
           if (!ch) return;
@@ -4102,14 +4221,18 @@ async function pipeChatStreamAsResponsesSSE(upstreamBody, res, fallbackModel) {
         if (doneFlag) break;
       }
       decoder.decode();
-      finishAll();
+      if (streamFailed) {
+        emit('response.failed', { response: { id, object: 'response', created_at: created, status: 'failed', model, output: [], error: { code: 'service_unavailable', message: '模型服务暂时不可用，请稍后重试。' } } });
+      } else {
+        finishAll();
+      }
     } else {
       finishAll();
     }
   } catch (e) {
     if (res.writableEnded) return { usage: usageFromObj(usage), aborted: true };
     if (!headersSent) throw e;
-    emit('response.failed', { response: { id, object: 'response', created_at: created, status: 'failed', model, output: [], error: { code: 'upstream_stream_error', message: String((e && e.message) || e).slice(0, 200) } } });
+    emit('response.failed', { response: { id, object: 'response', created_at: created, status: 'failed', model, output: [], error: { code: 'service_unavailable', message: '模型服务暂时不可用，请稍后重试。' } } });
   } finally {
     try { res.end(); } catch {}
   }
@@ -4212,10 +4335,7 @@ async function trySourceChatForResponses(source, ctx) {
   if (ctx.auto === true) {
     return { fail: true, status: r.status, error: 'chat bridge HTTP ' + r.status + ': ' + String(errText).replace(/\s+/g, ' ').slice(0, 180), retryable: false };
   }
-  if (!res.headersSent) {
-    res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', ...CORS });
-  }
-  res.end(errText || JSON.stringify({ error: { message: 'upstream chat bridge failed', type: 'upstream_error' } }));
+  sendPublicProxyError(res, r.status);
   return { done: true, passthrough: true, ms: Date.now() - started };
 }
 
@@ -4666,7 +4786,7 @@ async function handleProxy(req, res, u, access) {
     candidates = autoCandidates();
     if (!candidates.length) {
       access.error = '自动档 auto 当前没有任何可用的模型/上游源';
-      sendJson(res, 503, { error: { message: '自动档 auto 当前没有任何可用的模型/上游源', type: 'api_error', code: 'no_upstream' } });
+      sendPublicProxyError(res, 503, '当前暂无可用模型，请稍后重试。', 'api_error', 'service_unavailable');
       return { status: 503 };
     }
   } else {
@@ -4691,12 +4811,12 @@ async function handleProxy(req, res, u, access) {
     const enabledSources = model.sources.filter((s) => s.enabled !== false);
     if (!enabledSources.length) {
       access.error = `model "${modelId}" has no enabled upstream source`;
-      sendJson(res, 503, { error: { message: `model "${modelId}" 还没有配置可用的上游源`, type: 'api_error', code: 'no_upstream' } });
+      sendPublicProxyError(res, 503, '该模型暂不可用，请稍后重试。', 'api_error', 'service_unavailable');
       return { status: 503 };
     }
     if (!enabledSources.some((s) => s.baseUrl)) {
       access.error = `model "${modelId}" upstream source missing Base URL`;
-      sendJson(res, 503, { error: { message: `model "${modelId}" 的上游源缺少 Base URL`, type: 'api_error', code: 'no_upstream' } });
+      sendPublicProxyError(res, 503, '该模型暂不可用，请稍后重试。', 'api_error', 'service_unavailable');
       return { status: 503 };
     }
     candidates = pickAttemptOrder(enabledSources).map((source) => ({ model, source }));
@@ -4746,20 +4866,15 @@ async function handleProxy(req, res, u, access) {
     errors.push(isAuto ? `[${m.id}/${src.name || src.id}] ${r.error}` : `[${src.name || src.id}] ${r.error}`);
     if (res.headersSent) break;
   }
-  const status = last && last.status >= 400 && last.status < 600 ? last.status : 502;
+  const lastStatus = last && Number(last.status) ? Number(last.status) : 0;
+  const status = lastStatus === 429 ? 429 : (lastStatus === 503 ? 503 : 502);
   if (!res.headersSent) {
     res.removeHeader('x-astra-model');
     res.removeHeader('x-astra-source');
   }
   access.attempts = errors.length;
   access.error = `${isAuto ? 'auto: ' : ''}all upstream sources failed: ${errors.join(' | ').slice(0, 260)}`;
-  sendJson(res, status, {
-    error: {
-      message: `${isAuto ? '自动档 auto：' : ''}所有上游源均失败（${candidates.length} 个）：${errors.join('；')}`,
-      type: 'api_error',
-      code: 'upstream_failed',
-    },
-  });
+  if (!res.headersSent) sendPublicProxyError(res, status);
   return { status, note: `model=${modelId} all upstream sources failed: ${errors.join(' | ').slice(0, 400)}` };
 }
 
@@ -4886,7 +5001,7 @@ const server = http.createServer(async (req, res) => {
     note = String((e && e.message) || e);
     if (v1Access) v1Access.error = note;
     if (!res.headersSent) {
-      try { sendJson(res, 502, { error: { message: `relay error: ${note}`, type: 'api_error' } }); } catch {}
+      try { sendJson(res, 502, { error: { message: '服务暂时不可用，请稍后重试。', type: 'api_error', code: 'service_unavailable' } }); } catch {}
     } else {
       try { res.end(); } catch {}
     }
