@@ -4993,6 +4993,7 @@ const SEO_ORIGIN = 'https://astra.aiclaw007.cn';
 const INDEXNOW_KEY = 'a7f3c9d2e4b6481fa5c0d8e2b9f1a6c3';
 const ROBOTS_TXT = [
   '# ASTRA Relay · 智能模型中转站',
+  '# 公开页面欢迎所有搜索引擎与 AI 大模型爬虫收录；后台、账户与 API 路径不开放',
   'User-agent: *',
   'Allow: /',
   'Disallow: /admin',
@@ -5001,8 +5002,64 @@ const ROBOTS_TXT = [
   'Disallow: /account/api/',
   'Disallow: /v1/',
   'Disallow: /mpay/',
+  'Content-Signal: search=yes, ai-input=yes, ai-train=yes',
+  '',
+  '# 搜索引擎与 AI 搜索 / 大模型爬虫：明确允许公开页面',
+  'User-agent: Baiduspider',
+  'User-agent: Googlebot',
+  'User-agent: Bingbot',
+  'User-agent: Sogou web spider',
+  'User-agent: 360Spider',
+  'User-agent: YisouSpider',
+  'User-agent: Bytespider',
+  'User-agent: PetalBot',
+  'User-agent: OAI-SearchBot',
+  'User-agent: ChatGPT-User',
+  'User-agent: GPTBot',
+  'User-agent: Claude-SearchBot',
+  'User-agent: Claude-User',
+  'User-agent: ClaudeBot',
+  'User-agent: PerplexityBot',
+  'User-agent: Perplexity-User',
+  'User-agent: Google-Extended',
+  'User-agent: Applebot',
+  'User-agent: Applebot-Extended',
+  'User-agent: KimiBot',
+  'User-agent: Amazonbot',
+  'Allow: /',
+  'Disallow: /admin',
+  'Disallow: /admin/api/',
+  'Disallow: /account',
+  'Disallow: /account/api/',
+  'Disallow: /v1/',
+  'Disallow: /mpay/',
+  'Content-Signal: search=yes, ai-input=yes, ai-train=yes',
   '',
   `Sitemap: ${SEO_ORIGIN}/sitemap.xml`,
+  '',
+].join('\n');
+const LLMS_TXT = [
+  '# ASTRA Relay',
+  '',
+  '> ASTRA Relay 是面向开发者与 AI 应用的智能模型中转站：一个 API Key 接入多家上游模型通道，提供 OpenAI 兼容接口，支持流式输出、多源自动兜底、用量计费与调用记录，可直接接入 Codex 等 AI 客户端。',
+  '',
+  '## 站点入口',
+  `- [首页](${SEO_ORIGIN}/): 平台概览、在线对话与快速开始`,
+  `- [模型广场](${SEO_ORIGIN}/models): 在线模型列表与实时调用费率`,
+  `- [接入文档](${SEO_ORIGIN}/docs): OpenAI 兼容接口说明、示例代码与计费规则`,
+  `- [健康检查](${SEO_ORIGIN}/health): 服务状态、在线模型与公开价格 JSON`,
+  `- [站点地图](${SEO_ORIGIN}/sitemap.xml): 可收录页面列表`,
+  '',
+  '## 核心接口',
+  `- POST ${SEO_ORIGIN}/v1/chat/completions: OpenAI 兼容对话补全，支持流式输出`,
+  `- POST ${SEO_ORIGIN}/v1/responses: OpenAI Responses 接口（上游不支持时自动桥接）`,
+  `- POST ${SEO_ORIGIN}/v1/embeddings: 文本向量接口`,
+  `- GET ${SEO_ORIGIN}/v1/models: 模型列表（需要 API Key）`,
+  '',
+  '## 说明',
+  '- 模型调用需要注册账号并创建 API Key，请求头使用 Authorization: Bearer <API Key>。',
+  '- 传 "model": "auto" 可自动路由到可用模型。',
+  '- /admin、/account、/v1/ 为私有或接口路径，不对搜索引擎开放。',
   '',
 ].join('\n');
 const SITEMAP_XML = [
@@ -5062,6 +5119,12 @@ const server = http.createServer(async (req, res) => {
       status = 200;
       res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
       return res.end(SITEMAP_XML);
+    }
+
+    if (req.method === 'GET' && u.pathname === '/llms.txt') {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+      return res.end(LLMS_TXT);
     }
 
     if (req.method === 'GET' && u.pathname === `/${INDEXNOW_KEY}.txt`) {
