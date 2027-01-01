@@ -323,6 +323,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; min-width
 .growth-reward > span:last-child { color:var(--muted); font-size:12px; }
 .invite-link-box { display:flex; align-items:center; gap:8px; margin-top:13px; padding:9px; background:rgba(2,6,23,.45); border:1px solid var(--line); border-radius:11px; }
 .invite-link-box code { min-width:0; flex:1; overflow:auto; white-space:nowrap; font-size:12px; color:#c7d2fe; }
+.invite-script-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:14px; }
+.invite-script-label { font-size:13px; font-weight:600; color:var(--text); }
+.invite-script { width:100%; margin-top:8px; padding:11px 12px; min-height:116px; resize:vertical; background:rgba(2,6,23,.45); border:1px solid var(--line); border-radius:11px; color:#dbe4ff; font:inherit; font-size:13px; line-height:1.75; }
+.invite-script:focus { outline:none; border-color:rgba(139,92,246,.6); }
 .growth-status { min-height:1.4em; margin:9px 0 0; font-size:12px; color:var(--muted); }
 .growth-status.error { color:#fda4af; }
 .growth-status.success { color:#6ee7b7; }
@@ -667,6 +671,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
               <div class="flex wrap"><span class="pill blue">已完成 <b id="growthInviteCount">0</b></span><span class="pill gray">今日剩余 <b id="growthInviteRemaining">—</b></span></div>
             </div>
             <div class="invite-link-box"><code id="growthInviteLink">登录后加载邀请链接</code><button class="btn sm" type="button" id="btnCopyInvite" disabled>复制邀请链接</button></div>
+            <div class="invite-script-head"><label class="invite-script-label" for="growthInviteMessage">邀请话术</label><button class="btn sm primary" type="button" id="btnCopyInviteScript" disabled>复制话术 + 链接</button></div>
+            <textarea class="invite-script" id="growthInviteMessage" rows="4" readonly>登录后生成邀请话术</textarea>
           </div>
 
           <div class="mt-16">
@@ -1379,6 +1385,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     const link = String(invite.link || (code ? location.origin + '/?ref=' + encodeURIComponent(code) : ''));
     $('growthInviteLink').textContent = link || '邀请链接暂不可用，请刷新后重试';
     $('btnCopyInvite').disabled = !link;
+    $('growthInviteMessage').value = link
+      ? `推荐你试试 ASTRA Relay —— 聚合 GPT、DeepSeek、Qwen、Kimi 等主流模型的 AI API 中转站，兼容 OpenAI 接口，接入简单、按量计费。\n\n用我的邀请链接注册，完成邮箱验证并首次成功调用 API 后，我们双方各得 ¥1 邀请奖励；新用户还有注册礼和首次调用奖励。\n\n邀请链接：${link}`
+      : '登录后生成邀请话术';
+    $('btnCopyInviteScript').disabled = !link;
     const rows = Array.isArray(payload.rewards) ? payload.rewards : [];
     $('growthRewardsTbody').innerHTML = rows.length ? rows.map((r) => {
       const [label, color] = growthRewardStatus(r.status);
@@ -2799,6 +2809,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     $('btnCopyInvite').addEventListener('click', () => {
       const link = $('growthInviteLink').textContent;
       if (link && link.startsWith('http')) copyText(link, '邀请链接已复制');
+    });
+    $('btnCopyInviteScript').addEventListener('click', () => {
+      const link = $('growthInviteLink').textContent.trim();
+      const message = $('growthInviteMessage').value.trim();
+      if (!link || !link.startsWith('http') || !message) return;
+      copyText(message.includes(link) ? message : `${message}\n\n邀请链接：${link}`, '邀请话术和链接已复制');
     });
     $('btnAuthClose').addEventListener('click', closeAuthModal);
     $('authModal').addEventListener('click', (e) => { if (e.target === $('authModal')) closeAuthModal(); });
