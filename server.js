@@ -777,6 +777,14 @@ const EMAIL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const EMAIL_REGISTRATION_TTL_MS = 30 * 60 * 1000;
 const EMAIL_REGISTRATION_COOKIE = 'astra_email_verify';
 
+// 统一账号 AICLAW ID（sso.aiclaw007.cn）：与 quying / mpay 等 aiclaw007.cn 子站共用父域 Cookie `aiclaw_sso`。
+// 配置 SSO_SECRET 后：没带 astra_session 但带有效统一账号 Cookie 的请求，在 /account/api/me 自动建号/登录并下发会话；
+// 退出登录时同时清掉父域 Cookie（等同于全站退出）。
+const SSO_SECRET = String(process.env.SSO_SECRET || '').trim();
+const SSO_COOKIE = 'aiclaw_sso';
+const SSO_COOKIE_DOMAIN = 'aiclaw007.cn';
+const SSO_ENABLED = Boolean(SSO_SECRET);
+
 const newAccountId = (prefix) => prefix + '_' + crypto.randomBytes(8).toString('hex');
 const sha256Full = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 const maskAccountKey = (token) => {
@@ -1124,6 +1132,58 @@ function currentAccount(req) {
   if (!safeEq(sig, expected)) return null;
   const user = findAccountById(userId);
   if (!user || user.status !== 'active') return null;
+  return user;
+}
+
+// ---- 统一账号 AICLAW ID ----
+// Cookie 值：base64url(payload) + "." + base64url(HMAC-SHA256(payload, SSO_SECRET))，payload = { uid, u, iat, exp }。
+function ssoClearCookie() {
+  return `${SSO_COOKIE}=; Domain=${SSO_COOKIE_DOMAIN}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+function verifySsoCookie(req) {
+  if (!SSO_ENABLED) return null;
+  const raw = String(getCookieValue(req, SSO_COOKIE) || '');
+  const idx = raw.lastIndexOf('.');
+  if (idx <= 0) return null;
+  const payload = raw.slice(0, idx);
+  const sig = raw.slice(idx + 1);
+  let expected = '';
+  try { expected = crypto.createHmac('sha256', SSO_SECRET).update(payload).digest('base64url'); } catch { return null; }
+  if (!safeEq(sig, expected)) return null;
+  let data;
+  try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
+  if (!data || !data.uid || !data.u || !data.exp) return null;
+  if (Number(data.exp) * 1000 <= Date.now()) return null;
+  return data;
+}
+
+function findAccountBySsoUid(uid) {
+  const target = String(uid);
+  return accounts.users.find((u) => String(u.ssoUid || '') === target) || null;
+}
+
+// 统一账号首次登录本站时自动建号（绑定 ssoUid）；用户名优先用统一账号用户名，重名则加 _sso 后缀。
+// 老的本站同名账号不会被接管。
+function ssoProvisionAccount(sso) {
+  let user = findAccountBySsoUid(sso.uid);
+  if (user) return user;
+  const cleaned = normalizeUsername(String(sso.u || '')).toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 16);
+  const base = cleaned.length >= 2 ? cleaned : 'sso_user';
+  let username = base;
+  let suffix = 0;
+  while (findAccountByUsername(username)) {
+    suffix += 1;
+    username = `${base.slice(0, 12)}_sso${suffix}`;
+  }
+  user = {
+    id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
+    passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')), status: 'active',
+    ssoUid: String(sso.uid),
+    createdAt: Date.now(), lastLoginAt: Date.now(), keys: [],
+  };
+  accounts.users.push(user);
+  saveAccountsSoon();
   return user;
 }
 
@@ -2383,9 +2443,32 @@ async function handleAccountApi(req, res, u) {
   }
 
   if (req.method === 'GET' && p === '/account/api/me') {
-    const user = currentAccount(req);
-    if (!user) return sendJson(res, 401, { error: { message: '未登录' }, allowRegistration: registrationOpen() });
-    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() });
+    let user = currentAccount(req);
+    let ssoCookie = '';
+    let ssoBlocked = '';
+    // 统一账号 AICLAW ID 自动登录：本站没有 astra_session 但带着有效的父域 aiclaw_sso Cookie 时，
+    // 按 SSO uid 找到/创建本站账号并下发 astra_session，实现「统一账号登录一次，各站自动识别」。
+    if (!user && SSO_ENABLED) {
+      const sso = verifySsoCookie(req);
+      if (sso) {
+        try {
+          const linked = ssoProvisionAccount(sso);
+          if (linked.status === 'active') {
+            linked.lastLoginAt = Date.now();
+            saveAccountsSoon();
+            const exp = Date.now() + SESSION_TTL_MS;
+            ssoCookie = sessionCookieHeader(req, signSession(linked.id, exp), Math.floor(SESSION_TTL_MS / 1000));
+            user = linked;
+          } else {
+            ssoBlocked = linked.status === 'pending' ? '账号正在等待管理员审核，请审核通过后再登录' : '账号已被停用，请联系管理员';
+          }
+        } catch (error) {
+          console.warn('[astra-relay] sso login failed:', String((error && error.message) || error));
+        }
+      }
+    }
+    if (!user) return sendJson(res, 401, { error: { message: ssoBlocked || '未登录' }, allowRegistration: registrationOpen() });
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() }, ssoCookie ? { 'set-cookie': ssoCookie } : undefined);
   }
 
   if (req.method === 'GET' && p === '/account/api/growth') {
@@ -2630,9 +2713,12 @@ async function handleAccountApi(req, res, u) {
   }
 
   if (action === 'logout') {
+    // 统一账号开启了 SSO 时，退出即全站退出：同时清掉父域 aiclaw_sso Cookie。
+    const clearCookies = [sessionCookieHeader(req, '', 0)];
+    if (SSO_ENABLED) clearCookies.push(ssoClearCookie());
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
-      'set-cookie': sessionCookieHeader(req, '', 0),
+      'set-cookie': clearCookies,
       ...CORS,
     });
     return res.end(JSON.stringify({ ok: true }));
