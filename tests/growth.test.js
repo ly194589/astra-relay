@@ -253,3 +253,36 @@ test('order retention keeps pending orders and refuses to evict them at capacity
   assert.equal(store.data.orders.some((o) => o.outTradeNo === 'pending-0'), true);
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
+
+
+test('first-call reward can be deferred until email verification and still pays invite reward', () => {
+  const f = fixture();
+  const { store } = f;
+  store.ensure('inviter');
+  const code = store.summary('inviter').invite.code;
+  assert.equal(store.linkInvitee('sso-invitee', code), true);
+  assert.equal(store.markFirstSuccessfulCallPending('sso-invitee'), true);
+  assert.equal(store.markFirstSuccessfulCallPending('sso-invitee'), false);
+  assert.equal(store.summary('sso-invitee').wallet.available, 0);
+  assert.equal(store.grantSignup('sso-invitee', identity('198.51.100.7', 'sso-device-pending')), true);
+  assert.equal(store.markFirstSuccessfulCall('sso-invitee', identity('198.51.100.7', 'sso-device-pending')), true);
+  assert.equal(store.summary('sso-invitee').wallet.available, 4);
+  assert.equal(store.summary('inviter').wallet.available, 1);
+  assert.equal(store.data.accounts['sso-invitee'].firstCallPending, false);
+  fs.rmSync(f.directory, { recursive: true, force: true });
+});
+
+test('rollbackNewAccount removes a failed registration, its rewards, invite link and identity claims', () => {
+  const f = fixture();
+  const { store } = f;
+  store.ensure('inviter');
+  const code = store.summary('inviter').invite.code;
+  assert.equal(store.linkInvitee('retry-user', code), true);
+  assert.equal(store.grantSignup('retry-user', identity('198.51.100.8', 'retry-device-001')), true);
+  store.rollbackNewAccount('retry-user');
+  assert.equal(store.data.accounts['retry-user'], undefined);
+  assert.equal(store.data.entries.some((e) => e.userId === 'retry-user'), false);
+  assert.equal(store.grantSignup('retry-user', identity('198.51.100.8', 'retry-device-001')), true);
+  assert.equal(store.summary('retry-user').wallet.available, 1);
+  fs.rmSync(f.directory, { recursive: true, force: true });
+});

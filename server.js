@@ -777,6 +777,7 @@ const emailRegistrationTokens = new Map();
 const EMAIL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const EMAIL_REGISTRATION_TTL_MS = 30 * 60 * 1000;
 const EMAIL_REGISTRATION_COOKIE = 'astra_email_verify';
+const INVITE_REF_COOKIE = 'astra_ref';
 
 // 统一账号 AICLAW ID（sso.aiclaw007.cn）：与 quying / mpay 等 aiclaw007.cn 子站共用父域 Cookie `aiclaw_sso`。
 // 配置 SSO_SECRET 后：没带 astra_session 但带有效统一账号 Cookie 的请求，在 /account/api/me 自动建号/登录并下发会话；
@@ -892,6 +893,78 @@ const growthStore = new GrowthStore(path.join(DATA_DIR, 'growth.json'), {
   identitySecret: accounts.secret,
   onSave: () => markKvDirty('growth.json'),
 });
+
+function inviteRefClearCookieHeader(req) {
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const secure = proto === 'https' ? '; Secure' : '';
+  return `${INVITE_REF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0${secure}`;
+}
+
+function clientDeviceId(req) {
+  const deviceId = String(req?.headers?.['x-device-id'] || '').trim();
+  return /^[A-Za-z0-9_-]{16,128}$/.test(deviceId) ? deviceId : '';
+}
+
+function requestGrowthIdentities(req) {
+  const deviceId = clientDeviceId(req);
+  return {
+    ipHash: growthStore.hashIdentity(getClientIp(req)),
+    deviceHash: deviceId ? growthStore.hashIdentity(deviceId) : '',
+  };
+}
+
+// 支付回调丢失/延迟时，主动向 mPay 查询订单并补记余额。查询失败只写服务端日志，不向用户暴露上游信息。
+const mpayReconcileAt = new Map();
+const mpayReconcileInFlight = new Map();
+
+async function reconcileMpayOrder(order) {
+  if (!order || !order.orderNo || order.state === 'paid') return;
+  if (!mpayEnv.merchantKey || !mpayEnv.merchantSecret) return;
+  const key = String(order.outTradeNo || '');
+  if (!key) return;
+  const now = Date.now();
+  if (now - Number(mpayReconcileAt.get(key) || 0) < 3000) return;
+  if (mpayReconcileInFlight.has(key)) return mpayReconcileInFlight.get(key);
+  if (mpayReconcileAt.size > 2000) {
+    const cutoff = now - 10 * 60 * 1000;
+    for (const [entryKey, ts] of mpayReconcileAt) if (Number(ts) < cutoff) mpayReconcileAt.delete(entryKey);
+  }
+  mpayReconcileAt.set(key, now);
+  const task = (async () => {
+    try {
+      const client = createMpayClient({ ...mpayEnv, timeoutMs: 4000 });
+      const provider = await client.getOrder(order.orderNo);
+      if (!provider
+        || String(provider.orderNo || '') !== String(order.orderNo || '')
+        || String(provider.outTradeNo || '') !== String(order.outTradeNo || '')
+        || String(provider.amount || '') !== String(order.amount || '')
+        || Number(provider.channel) !== Number(order.channel)) return;
+      if (provider.state === 'paid' && Number(provider.paidAt) > 0) {
+        const result = growthStore.confirmPaid({
+          outTradeNo: order.outTradeNo, orderNo: provider.orderNo, channel: provider.channel,
+          amount: provider.amount, paidAt: provider.paidAt,
+        });
+        if (!result.ok) console.warn('[astra-relay] mPay 对账入账被拒绝:', result.code || 'unknown');
+      }
+    } catch (error) {
+      console.warn('[astra-relay] mPay 对账查询失败:', String((error && (error.code || error.message)) || error).slice(0, 120));
+    } finally {
+      mpayReconcileInFlight.delete(key);
+    }
+  })();
+  mpayReconcileInFlight.set(key, task);
+  return task;
+}
+
+async function reconcileUserMpayOrders(userId) {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const orders = growthStore.data.orders
+    .filter((o) => String(o.userId) === String(userId) && (o.state === 'pending' || o.state === 'expired') && o.orderNo && Number(o.createdAt || 0) >= cutoff)
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .slice(0, 3);
+  if (!orders.length) return;
+  await Promise.allSettled(orders.map((order) => reconcileMpayOrder(order)));
+}
 // 管理员账号（ADMIN_PASSWORD）同时作为前台账号 `admin`，保证后台/前台都可登录。
 ensureAdminFrontendAccount({ syncPassword: true });
 
@@ -1283,7 +1356,7 @@ function findAccountBySsoUid(uid) {
 
 // 统一账号首次登录本站时自动建号（绑定 ssoUid）；用户名优先用统一账号用户名，重名则加 _sso 后缀。
 // 老的本站同名账号不会被接管。
-function ssoProvisionAccount(sso) {
+function ssoProvisionAccount(sso, req) {
   let user = findAccountBySsoUid(sso.uid);
   if (user) return user;
   const cleaned = normalizeUsername(String(sso.u || '')).toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 16);
@@ -1294,13 +1367,20 @@ function ssoProvisionAccount(sso) {
     suffix += 1;
     username = `${base.slice(0, 12)}_sso${suffix}`;
   }
+  const identities = requestGrowthIdentities(req);
   user = {
     id: newAccountId('u'), username, usernameLower: username.toLowerCase(),
-    passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')), status: 'active',
-    ssoUid: String(sso.uid),
-    createdAt: Date.now(), lastLoginAt: Date.now(), keys: [],
+    passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')), status: 'pending',
+    ssoUid: String(sso.uid), growthIdentityHashes: identities,
+    createdAt: Date.now(), lastLoginAt: 0, keys: [],
   };
   accounts.users.push(user);
+  try {
+    const inviteCode = String(getCookieValue(req, INVITE_REF_COOKIE) || '').trim();
+    if (/^[a-f0-9]{10}$/i.test(inviteCode)) growthStore.linkInvitee(user.id, inviteCode);
+  } catch (error) {
+    console.warn('[astra-relay] sso invite link failed:', String((error && error.message) || error).slice(0, 120));
+  }
   saveAccountsSoon();
   return user;
 }
@@ -1624,6 +1704,7 @@ function addCallRecord(rec) {
     const owner = findAccountById(item.userId);
     if (owner) {
       if (okStatus && owner.emailVerifiedAt) growthStore.markFirstSuccessfulCall(owner.id, owner.growthIdentityHashes || {});
+      else if (okStatus) growthStore.markFirstSuccessfulCallPending(owner.id);
       if (okStatus && item.currency === 'CNY') item.walletOffset = growthStore.consume(owner.id, item.cost);
       recordUserBilling(owner, {
         id: item.id, ts: item.ts, userId: owner.id, username: owner.username,
@@ -1698,6 +1779,9 @@ function getClientIp(req) {
   const clean = (s) => String(s || '').trim().replace(/^::ffff:/, '').slice(0, 64);
   // Forwarded headers are attacker-controlled unless a trusted reverse proxy strips and rewrites them.
   if (['1', 'true', 'yes'].includes(String(process.env.TRUST_PROXY || 'true').toLowerCase())) {
+    // Cloudflare 会用真实客户端地址覆盖该头；优先使用可避免拿到 Cloudflare 边缘节点 IP。
+    const cf = req.headers['cf-connecting-ip'];
+    if (typeof cf === 'string' && cf.trim()) return clean(cf);
     const real = req.headers['x-real-ip'];
     if (typeof real === 'string' && real.trim()) return clean(real);
     const h = req.headers['x-forwarded-for'];
@@ -2165,6 +2249,7 @@ async function handleAdminApi(req, res, u) {
   }
 
   if (req.method === 'GET' && u.pathname === '/admin/api/growth') {
+    growthStore.expireOrders();
     const recentOrders = growthStore.data.orders.slice(-200).reverse().map((o) => ({ userId: o.userId, outTradeNo: o.outTradeNo, orderNo: o.orderNo || '', amount: o.amount, channel: o.channel, state: o.state, createdAt: o.createdAt, paidAt: o.paidAt || 0 }));
     const accountsWithWallet = accounts.users.map((user) => ({ userId: user.id, username: user.username, wallet: growthStore.summary(user.id).wallet }));
     return sendJson(res, 200, { ok: true, dailyInviteLimit: growthStore.dailyInviteLimit, orders: recentOrders, accounts: accountsWithWallet, blacklist: growthStore.data.blacklist });
@@ -2576,7 +2661,7 @@ async function handleAccountApi(req, res, u) {
       const sso = verifySsoCookie(req);
       if (sso) {
         try {
-          const linked = ssoProvisionAccount(sso);
+          const linked = ssoProvisionAccount(sso, req);
           if (linked.status === 'active') {
             linked.lastLoginAt = Date.now();
             saveAccountsSoon();
@@ -2592,12 +2677,18 @@ async function handleAccountApi(req, res, u) {
       }
     }
     if (!user) return sendJson(res, 401, { error: { message: ssoBlocked || '未登录' }, allowRegistration: registrationOpen() });
-    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() }, ssoCookie ? { 'set-cookie': ssoCookie } : undefined);
+    const ssoCookies = [];
+    if (ssoCookie) {
+      ssoCookies.push(ssoCookie);
+      if (getCookieValue(req, INVITE_REF_COOKIE)) ssoCookies.push(inviteRefClearCookieHeader(req));
+    }
+    return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing(), allowRegistration: registrationOpen() }, ssoCookies.length ? { 'set-cookie': ssoCookies.length === 1 ? ssoCookies[0] : ssoCookies } : undefined);
   }
 
   if (req.method === 'GET' && p === '/account/api/growth') {
     const user = currentAccount(req);
     if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    await reconcileUserMpayOrders(user.id);
     const base = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
     const summary = growthStore.summary(user.id);
     const origin = base || `https://${String(req.headers.host || '').replace(/[^A-Za-z0-9.:[\]-]/g, '')}`;
@@ -2625,6 +2716,7 @@ async function handleAccountApi(req, res, u) {
     const outTradeNo = String(u.searchParams.get('outTradeNo') || '').trim();
     const order = growthStore.data.orders.find((x) => x.outTradeNo === outTradeNo && x.userId === user.id);
     if (!order) return sendJson(res, 404, { error: { message: '充值订单不存在' } });
+    if (order.state === 'pending' || order.state === 'expired') await reconcileMpayOrder(order);
     return sendJson(res, 200, { ok: true, order: { outTradeNo: order.outTradeNo, orderNo: order.orderNo || '', amount: order.amount, channel: order.channel, state: order.state, createdAt: order.createdAt, paidAt: order.paidAt || 0 } });
   }
 
@@ -2719,6 +2811,20 @@ async function handleAccountApi(req, res, u) {
     if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
     const result = confirmAccountEmailVerification(req, user, body.email, body.code);
     if (!result.ok) return sendJson(res, 400, { error: { message: result.message } });
+    try {
+      const identities = user.growthIdentityHashes || requestGrowthIdentities(req);
+      let accountChanged = false;
+      // 通过 AICLAW ID 首次自动建号的账号，在完成邮箱验证后补发与普通注册一致的新用户奖励。
+      if (user.ssoUid && !user.growthSignupRewarded) {
+        growthStore.grantSignup(user.id, identities);
+        user.growthSignupRewarded = true;
+        accountChanged = true;
+      }
+      if (growthStore.data.accounts[user.id]?.firstCallPending) growthStore.markFirstSuccessfulCall(user.id, identities);
+      if (accountChanged) saveAccountsNow();
+    } catch (error) {
+      console.error('[astra-relay] 邮箱验证后结算新用户奖励失败:', String((error && error.message) || error).slice(0, 160));
+    }
     const message = result.previousEmail && result.previousEmail !== result.email
       ? '邮箱已更换并验证成功'
       : (result.previousEmail === result.email ? '邮箱验证成功' : '邮箱已绑定并验证成功');
@@ -2749,11 +2855,19 @@ async function handleAccountApi(req, res, u) {
       email, emailVerifiedAt: Date.now(), growthIdentityHashes: identities,
       createdAt: Date.now(), lastLoginAt: 0, keys: [],
     };
-    const inviteCode = String(body.inviteCode || new URL(req.url, 'http://local').searchParams.get('ref') || '').trim();
+    const inviteCode = String(body.inviteCode || getCookieValue(req, INVITE_REF_COOKIE) || new URL(req.url, 'http://local').searchParams.get('ref') || '').trim();
     accounts.users.push(user);
-    if (inviteCode) growthStore.linkInvitee(user.id, inviteCode);
-    growthStore.grantSignup(user.id, identities);
-    saveAccountsNow();
+    try {
+      if (inviteCode) growthStore.linkInvitee(user.id, inviteCode);
+      growthStore.grantSignup(user.id, identities);
+      saveAccountsNow();
+    } catch (error) {
+      const index = accounts.users.indexOf(user);
+      if (index >= 0) accounts.users.splice(index, 1);
+      try { growthStore.rollbackNewAccount(user.id); }
+      catch (rollbackError) { console.error('[astra-relay] 回滚注册奖励数据失败:', String((rollbackError && rollbackError.message) || rollbackError).slice(0, 160)); }
+      throw error;
+    }
     emailRegistrationTokens.delete(verifiedRegistrationKey);
     return sendJson(res, 200, {
       ok: true,
@@ -2761,7 +2875,7 @@ async function handleAccountApi(req, res, u) {
       user: { username: user.username, status: 'pending' },
       allowRegistration: registrationOpen(),
       message: '注册申请已提交，请等待管理员审核通过后登录',
-    }, { 'set-cookie': emailRegistrationCookie(req, '', 0) });
+    }, { 'set-cookie': [emailRegistrationCookie(req, '', 0), inviteRefClearCookieHeader(req)] });
   }
 
   if (action === 'recharge') {

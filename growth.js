@@ -162,6 +162,39 @@ export class GrowthStore {
     }
   }
 
+  // 回滚一次失败的注册初始化：连同身份声明一起撤掉，避免用户重试时被自己的首次声明挡住。
+  rollbackNewAccount(userId) {
+    const id = String(userId || '');
+    if (!id) throw new TypeError('userId required');
+    const previous = {
+      accounts: this.data.accounts,
+      entries: this.data.entries,
+      orders: this.data.orders,
+      inviteEvents: this.data.inviteEvents,
+      identityClaims: this.data.identityClaims,
+    };
+    try {
+      this.data.accounts = { ...previous.accounts };
+      delete this.data.accounts[id];
+      this.data.entries = previous.entries.filter((e) => String(e.userId) !== id);
+      this.data.orders = previous.orders.filter((o) => String(o.userId) !== id);
+      this.data.inviteEvents = previous.inviteEvents.filter((e) => String(e.inviterId) !== id && String(e.inviteeId) !== id);
+      const claims = {};
+      for (const [key, owner] of Object.entries(previous.identityClaims || {})) {
+        if (String(owner) !== id) claims[key] = owner;
+      }
+      this.data.identityClaims = claims;
+      this.save();
+    } catch (error) {
+      this.data.accounts = previous.accounts;
+      this.data.entries = previous.entries;
+      this.data.orders = previous.orders;
+      this.data.inviteEvents = previous.inviteEvents;
+      this.data.identityClaims = previous.identityClaims;
+      throw error;
+    }
+  }
+
   isBlacklisted({ email = '', username = '', ip = '' } = {}) {
     const block = this.data.blacklist;
     const normalizedEmail = String(email || '').trim().toLowerCase();
@@ -266,6 +299,21 @@ export class GrowthStore {
     }, { accountIds: [userId], entries: true, identityClaims: true });
   }
 
+  // 尚未验证邮箱的 SSO 新账号先记下「已完成首次成功调用」，验证邮箱后补发首次调用/邀请奖励。
+  markFirstSuccessfulCallPending(userId) {
+    const id = String(userId || '');
+    if (!id) throw new TypeError('userId required');
+    const existing = this.data.accounts[id];
+    if (existing?.firstCallGranted || existing?.firstCallPending || existing?.riskBlocked) return false;
+    return this.commitMutation(() => {
+      const accountExisted = !!this.data.accounts[id];
+      const account = this.ensure(id);
+      if (account.firstCallGranted || account.firstCallPending || account.riskBlocked) return { value: false, changed: !accountExisted };
+      account.firstCallPending = true;
+      return { value: true, changed: true };
+    }, { accountIds: [id] });
+  }
+
   markFirstSuccessfulCall(userId, identities) {
     const existingAccount = this.data.accounts[String(userId)];
     if (existingAccount?.firstCallGranted) return false;
@@ -274,8 +322,10 @@ export class GrowthStore {
       const accountExisted = !!this.data.accounts[String(userId)];
       const account = this.ensure(userId);
       if (account.firstCallGranted) return { value: false, changed: false };
+      const pendingCleared = !!account.firstCallPending;
+      account.firstCallPending = false;
       const identity = this.checkIdentityEligibility(userId, identities);
-      if (!identity.eligible) return { value: false, changed: identity.changed || !accountExisted };
+      if (!identity.eligible) return { value: false, changed: identity.changed || pendingCleared || !accountExisted };
       account.firstCallGranted = true;
       const now = this.now();
       this.createEntry(userId, { amount: 2, kind: 'first_call', title: '首次成功调用奖励', expiresAt: now + 14 * DAY, idempotencyKey: `first-call:${userId}` });

@@ -1319,6 +1319,30 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const readStore = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const writeStore = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch {} };
+  function normalizeInviteCode(value) {
+    const code = String(value || '').trim();
+    return /^[a-f0-9]{10}$/i.test(code) ? code.toUpperCase() : '';
+  }
+  function readCookieValue(name) {
+    try {
+      for (const part of String(document.cookie || '').split(';')) {
+        const i = part.indexOf('=');
+        if (i < 0 || part.slice(0, i).trim() !== name) continue;
+        return decodeURIComponent(part.slice(i + 1).trim());
+      }
+    } catch {}
+    return '';
+  }
+  function saveInviteRef(code) {
+    const value = normalizeInviteCode(code);
+    if (!value) return;
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `astra_ref=${encodeURIComponent(value)}; Path=/; Max-Age=${7 * 24 * 60 * 60}; SameSite=Lax${secure}`;
+  }
+  function clearInviteRef() {
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `astra_ref=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+  }
   function getDeviceId() {
     const key = 'astra_device_id';
     const existing = readStore(key);
@@ -1385,6 +1409,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
   async function apiFetch(path, body, method) {
     const opt = { method: method || (body !== undefined ? 'POST' : 'GET'), credentials: 'same-origin', headers: {} };
+    opt.headers['X-Device-Id'] = state.deviceId || getDeviceId();
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const resp = await fetch(path, opt);
     let j = null;
@@ -1718,6 +1743,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
         if (state.user) clearCurrentAccount();
         else { state.key = ''; state.activeKeyId = ''; writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, ''); }
         if (e.body?.allowRegistration !== undefined) state.allowRegistration = !!e.body.allowRegistration;
+        if (e.message && /审核/.test(e.message)) toast(e.message);
       } else if (!silent) console.warn(e);
     }
     state.accountLoaded = true;
@@ -2500,6 +2526,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     const btn = $('btnRegSubmit'); btn.disabled = true; btn.textContent = '提交中…';
     try {
       await apiFetch('/account/api/register', { username, password: p1, email, inviteCode: state.inviteCode, deviceId: state.deviceId });
+      clearInviteRef();
+      state.inviteCode = '';
       $('loginForm').classList.add('hidden'); $('registerForm').classList.add('hidden');
       $('authTabs').classList.add('hidden');
       $('regDonePane').classList.remove('hidden');
@@ -3193,8 +3221,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
   async function init() {
     const query = new URLSearchParams(location.search);
-    const inviteCode = String(query.get('ref') || query.get('invite') || '').trim();
-    state.inviteCode = /^[a-f0-9]{10}$/i.test(inviteCode) ? inviteCode.toUpperCase() : '';
+    const inviteCode = normalizeInviteCode(query.get('ref') || query.get('invite'));
+    if (inviteCode) saveInviteRef(inviteCode);
+    state.inviteCode = inviteCode || normalizeInviteCode(readCookieValue('astra_ref'));
     const paymentRef = String(query.get('pay') || '').trim();
     state.paymentReturnOrderNo = /^[A-Za-z0-9_-]{1,120}$/.test(paymentRef) ? paymentRef : '';
     state.deviceId = getDeviceId();

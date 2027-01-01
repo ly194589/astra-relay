@@ -8,6 +8,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { signMpayRequest } from '../mpay.js';
 
 const certUrl = new URL('./smtp-fixtures/localhost-cert.pem', import.meta.url);
@@ -79,11 +80,29 @@ async function startSmtp(t) {
 
 async function startMpay(t) {
   const orders = [];
+  const paidOrders = new Map();
   const server = https.createServer(tlsCredentials, (req, res) => {
     let raw = '';
     req.setEncoding('utf8');
     req.on('data', (chunk) => { raw += chunk; });
     req.on('end', () => {
+      if (req.method === 'GET' && req.url.startsWith('/api/merchant/orders/')) {
+        const orderNo = decodeURIComponent(req.url.slice('/api/merchant/orders/'.length));
+        const index = orders.findIndex((_, i) => `MPTEST${i + 1}` === orderNo);
+        if (index < 0) {
+          res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: { code: 'ORDER_NOT_FOUND', message: 'not found' } }));
+          return;
+        }
+        const request = orders[index];
+        const paid = paidOrders.get(orderNo);
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, data: {
+          orderNo, outTradeNo: request.outTradeNo, amount: request.amount, channel: request.channel,
+          state: paid ? 'paid' : 'pending', paidAt: paid ? paid.paidAt : null,
+        } }));
+        return;
+      }
       if (req.method !== 'POST' || req.url !== '/api/merchant/orders') {
         res.writeHead(404).end();
         return;
@@ -99,7 +118,7 @@ async function startMpay(t) {
     });
   });
   const port = await listen(t, server);
-  return { port, orders };
+  return { port, orders, markPaid(orderNo, paidAt = Math.floor(Date.now() / 1000)) { paidOrders.set(orderNo, { paidAt }); } };
 }
 
 async function waitForServer(child, url) {
@@ -153,6 +172,7 @@ test('email verification registers one account and signed mPay callbacks credit 
       MPAY_MERCHANT_KEY: 'integration-merchant-key',
       MPAY_MERCHANT_SECRET: merchantSecret,
       PUBLIC_BASE_URL: 'https://relay.example.test',
+      SSO_SECRET: 'integration-sso-secret',
       NODE_EXTRA_CA_CERTS: fileURLToPath(certUrl),
     },
   });
@@ -310,14 +330,77 @@ test('email verification registers one account and signed mPay callbacks credit 
   assert.equal(adminRecharge.response.status, 200, adminRecharge.text);
   assert.equal(adminRecharge.json.amount, '20.00');
 
+  // 支付回调丢失时，订单状态查询应主动向 mPay 对账并只补记一次余额。
+  mpay.markPaid(adminRecharge.json.orderNo);
+  const reconcileStatus = await fetch(`${app}/account/api/recharge/status?outTradeNo=${encodeURIComponent(adminRecharge.json.outTradeNo)}`, { headers: { cookie: adminCookie } });
+  const reconcilePayload = await reconcileStatus.json();
+  assert.equal(reconcileStatus.status, 200, JSON.stringify(reconcilePayload));
+  assert.equal(reconcilePayload.order.state, 'paid');
+  assert.ok(reconcilePayload.order.paidAt > 0);
+  const adminWalletAfterReconcile = await fetch(`${app}/account/api/growth`, { headers: { cookie: adminCookie } });
+  const adminWalletPayload = await adminWalletAfterReconcile.json();
+  assert.equal(adminWalletPayload.wallet.available, 20);
+  assert.equal(adminWalletPayload.wallet.pending, 3);
+  const confirmAgain = await fetch(`${app}/account/api/recharge/status?outTradeNo=${encodeURIComponent(adminRecharge.json.outTradeNo)}`, { headers: { cookie: adminCookie } });
+  assert.equal((await confirmAgain.json()).order.state, 'paid');
+  const adminWalletAgain = await fetch(`${app}/account/api/growth`, { headers: { cookie: adminCookie } });
+  assert.equal((await adminWalletAgain.json()).wallet.available, 20);
+
+  // AICLAW ID 首次登录的新账号：带邀请 Cookie 自动归因，验证邮箱后补发注册奖励。
+  const inviterGrowthResp = await fetch(`${app}/account/api/growth`, { headers: { cookie: accountCookie } });
+  const inviterGrowth = await inviterGrowthResp.json();
+  assert.equal(inviterGrowthResp.status, 200, JSON.stringify(inviterGrowth));
+  const ssoUid = 'sso-user-integration-01';
+  const ssoPayload = Buffer.from(JSON.stringify({ uid: ssoUid, u: 'sso-new-user', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+  const ssoCookie = `aiclaw_sso=${ssoPayload}.${crypto.createHmac('sha256', 'integration-sso-secret').update(ssoPayload).digest('base64url')}`;
+  const ssoMe = await fetch(`${app}/account/api/me`, {
+    headers: { cookie: `${ssoCookie}; astra_ref=${inviterGrowth.invite.code}`, 'x-forwarded-for': '10.20.0.1', 'x-device-id': 'sso-integration-device-01' },
+  });
+  const ssoMePayload = await ssoMe.json();
+  assert.equal(ssoMe.status, 401, JSON.stringify(ssoMePayload));
+  assert.match(ssoMePayload.error.message, /等待管理员审核/);
+  const accountsPending = await (await fetch(`${app}/admin/api/accounts`, { headers: adminHeaders })).json();
+  const ssoPendingUser = accountsPending.users.find((entry) => entry.username === 'ssonewuser');
+  assert.ok(ssoPendingUser);
+  assert.equal(ssoPendingUser.status, 'pending');
+  const ssoApproved = await postJson(`${app}/admin/api/account/status`, { userId: ssoPendingUser.id, status: 'active' }, adminHeaders);
+  assert.equal(ssoApproved.response.status, 200, ssoApproved.text);
+  const ssoMeAfterApprove = await fetch(`${app}/account/api/me`, {
+    headers: { cookie: `${ssoCookie}; astra_ref=${inviterGrowth.invite.code}`, 'x-forwarded-for': '10.20.0.1', 'x-device-id': 'sso-integration-device-01' },
+  });
+  const ssoMeAfterApprovePayload = await ssoMeAfterApprove.json();
+  assert.equal(ssoMeAfterApprove.status, 200, JSON.stringify(ssoMeAfterApprovePayload));
+  assert.equal(ssoMeAfterApprovePayload.user.username, 'ssonewuser');
+  assert.equal(ssoMeAfterApprovePayload.user.emailVerified, false);
+  const ssoSetCookies = ssoMeAfterApprove.headers.getSetCookie();
+  const ssoSession = ssoSetCookies.find((value) => value.startsWith('astra_session='))?.split(';')[0];
+  assert.ok(ssoSession, 'SSO login should set astra_session after approval');
+  assert.ok(ssoSetCookies.some((value) => value.startsWith('astra_ref=') && /Max-Age=0/.test(value)), 'invite cookie should be cleared after attribution');
+  const ssoGrowthBefore = await (await fetch(`${app}/account/api/growth`, { headers: { cookie: ssoSession } })).json();
+  assert.equal(ssoGrowthBefore.wallet.available, 0);
+  assert.equal(ssoGrowthBefore.wallet.pending, 0);
+  assert.equal(ssoGrowthBefore.invite.invitedBy, user.id);
+  const ssoEmail = 'sso-new-user@example.test';
+  const ssoMailCount = smtp.messages.length;
+  const ssoBindSend = await postJson(`${app}/account/api/email/send`, { email: ssoEmail }, { cookie: ssoSession, 'x-forwarded-for': '10.20.0.1', 'x-device-id': 'sso-integration-device-01' });
+  assert.equal(ssoBindSend.response.status, 200, ssoBindSend.text);
+  assert.equal(smtp.messages.length, ssoMailCount + 1);
+  const ssoBindCode = extractMailCode(smtp.messages[ssoMailCount]);
+  const ssoBindConfirm = await postJson(`${app}/account/api/email/confirm`, { email: ssoEmail, code: ssoBindCode }, { cookie: ssoSession, 'x-forwarded-for': '10.20.0.1', 'x-device-id': 'sso-integration-device-01' });
+  assert.equal(ssoBindConfirm.response.status, 200, ssoBindConfirm.text);
+  const ssoGrowthAfter = await (await fetch(`${app}/account/api/growth`, { headers: { cookie: ssoSession } })).json();
+  assert.equal(ssoGrowthAfter.wallet.available, 1);
+  assert.equal(ssoGrowthAfter.wallet.pending, 2);
+  assert.equal(ssoGrowthAfter.invite.invitedBy, user.id);
+
   const duplicateEmailSend = await postJson(`${app}/account/api/email/send`, { email: 'growth-integration@example.test' }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.3' });
   assert.equal(duplicateEmailSend.response.status, 409, duplicateEmailSend.text);
 
   const secondAdminEmail = 'admin-new@example.test';
   const changeSend = await postJson(`${app}/account/api/email/send`, { email: secondAdminEmail }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.2' });
   assert.equal(changeSend.response.status, 200, changeSend.text);
-  assert.equal(smtp.messages.length, 3);
-  const changeCode = extractMailCode(smtp.messages[2]);
+  assert.equal(smtp.messages.length, 4);
+  const changeCode = extractMailCode(smtp.messages[3]);
   assert.match(changeCode || '', /^\d{6}$/);
   const changeConfirm = await postJson(`${app}/account/api/email/confirm`, { email: secondAdminEmail, code: changeCode }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.2' });
   assert.equal(changeConfirm.response.status, 200, changeConfirm.text);
