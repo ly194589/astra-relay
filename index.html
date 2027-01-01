@@ -1472,7 +1472,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     $('growthInviteLink').textContent = link || '邀请链接暂不可用，请刷新后重试';
     $('btnCopyInvite').disabled = !link;
     $('growthInviteMessage').value = link
-      ? `推荐你试试 ASTRA Relay —— 聚合 GPT、DeepSeek、Qwen、Kimi 等主流模型的 AI API 中转站，兼容 OpenAI 接口，接入简单、按量计费。\n\n用我的邀请链接注册，完成邮箱验证并首次成功调用 API 后，我们双方各得 ¥1 邀请奖励；新用户还有注册礼和首次调用奖励。\n\n邀请链接：${link}`
+      ? `全网最低价，爽登前沿大模型，不信你试试 ASTRA Relay，聚合 GPT、DeepSeek、Qwen、Kimi 等主流模型的 AI API 中转站，兼容 OpenAI 接口，接入简单、按量计费。\n\n用我的邀请链接注册，完成邮箱验证并首次成功调用 API 后，我们双方各得 ¥1 邀请奖励；新用户还有注册礼和首次调用奖励。\n\n邀请链接：${link}`
       : '登录后生成邀请话术';
     $('btnCopyInviteScript').disabled = !link;
     const rows = Array.isArray(payload.rewards) ? payload.rewards : [];
