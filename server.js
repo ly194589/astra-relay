@@ -4988,6 +4988,57 @@ try { ADMIN_HTML = fs.readFileSync(path.join(HERE, 'admin.html'), 'utf8'); } cat
 let INDEX_HTML = null;
 try { INDEX_HTML = fs.readFileSync(path.join(HERE, 'index.html'), 'utf8'); } catch { INDEX_HTML = '<h1>index.html missing</h1>'; }
 
+// SEO：robots / sitemap / IndexNow 密钥与各入口页的标题、描述（同一份 SPA，按路径注入不同 head）
+const SEO_ORIGIN = 'https://astra.aiclaw007.cn';
+const INDEXNOW_KEY = 'a7f3c9d2e4b6481fa5c0d8e2b9f1a6c3';
+const ROBOTS_TXT = [
+  '# ASTRA Relay · 智能模型中转站',
+  'User-agent: *',
+  'Allow: /',
+  'Disallow: /admin',
+  'Disallow: /admin/api/',
+  'Disallow: /account',
+  'Disallow: /account/api/',
+  'Disallow: /v1/',
+  'Disallow: /mpay/',
+  '',
+  `Sitemap: ${SEO_ORIGIN}/sitemap.xml`,
+  '',
+].join('\n');
+const SITEMAP_XML = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  `  <url><loc>${SEO_ORIGIN}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+  `  <url><loc>${SEO_ORIGIN}/models</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`,
+  `  <url><loc>${SEO_ORIGIN}/docs</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>`,
+  '</urlset>',
+  '',
+].join('\n');
+const LANDING_PAGE_SEO = {
+  '/models': {
+    title: '模型广场 · ASTRA Relay 智能模型中转站',
+    desc: '浏览 ASTRA Relay 当前在线的全部大模型与实时调用费率，涵盖 GPT、DeepSeek、Qwen、Kimi、GLM 等系列模型，支持 OpenAI 兼容接口统一调用。',
+  },
+  '/docs': {
+    title: 'API 接入文档 · ASTRA Relay 智能模型中转站',
+    desc: 'ASTRA Relay 接入文档：OpenAI 兼容的 /v1/chat/completions、/v1/responses、/v1/embeddings 与 /v1/models 接口说明、示例代码与计费规则。',
+  },
+};
+function renderIndexHtml(pathname) {
+  const p = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  const page = LANDING_PAGE_SEO[p];
+  if (!page) return INDEX_HTML;
+  return INDEX_HTML
+    .replace(/<title>[^<]*<\/title>/, `<title>${page.title}</title>`)
+    .replace(/<meta name="description" content="[^"]*"/, `<meta name="description" content="${page.desc}"`)
+    .replace(/<link rel="canonical" href="[^"]*"/, `<link rel="canonical" href="${SEO_ORIGIN}${p}"`)
+    .replace(/<meta property="og:title" content="[^"]*"/, `<meta property="og:title" content="${page.title}"`)
+    .replace(/<meta property="og:description" content="[^"]*"/, `<meta property="og:description" content="${page.desc}"`)
+    .replace(/<meta property="og:url" content="[^"]*"/, `<meta property="og:url" content="${SEO_ORIGIN}${p}"`)
+    .replace(/<meta name="twitter:title" content="[^"]*"/, `<meta name="twitter:title" content="${page.title}"`)
+    .replace(/<meta name="twitter:description" content="[^"]*"/, `<meta name="twitter:description" content="${page.desc}"`);
+}
+
 const server = http.createServer(async (req, res) => {
   const started = Date.now();
   const u = new URL(req.url, 'http://local');
@@ -5001,10 +5052,30 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
+    if (req.method === 'GET' && u.pathname === '/robots.txt') {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+      return res.end(ROBOTS_TXT);
+    }
+
+    if (req.method === 'GET' && u.pathname === '/sitemap.xml') {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+      return res.end(SITEMAP_XML);
+    }
+
+    if (req.method === 'GET' && u.pathname === `/${INDEXNOW_KEY}.txt`) {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' });
+      return res.end(INDEXNOW_KEY);
+    }
+
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/chat' || u.pathname === '/models' || u.pathname === '/docs' || u.pathname === '/account')) {
       status = 200;
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      return res.end(INDEX_HTML);
+      const htmlHeaders = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+      if (u.pathname === '/account') htmlHeaders['x-robots-tag'] = 'noindex, nofollow';
+      res.writeHead(200, htmlHeaders);
+      return res.end(renderIndexHtml(u.pathname));
     }
 
     if (req.method === 'GET' && u.pathname === '/health') {
@@ -5066,7 +5137,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && u.pathname === '/admin') {
       status = 200;
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' });
       return res.end(ADMIN_HTML);
     }
 
