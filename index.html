@@ -2192,18 +2192,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
   function updateAcctEmailControls() {
     const busy = state.acctEmailSending || state.acctEmailConfirming;
+    const seconds = Math.ceil((state.acctEmailCooldownUntil - Date.now()) / 1000);
+    if (seconds <= 0 && state.acctEmailCooldownTimer) { clearInterval(state.acctEmailCooldownTimer); state.acctEmailCooldownTimer = null; }
     const send = $('btnAcctSendEmailCode');
     if (send) {
       if (state.acctEmailSending) { send.disabled = true; send.textContent = '发送中…'; }
-      else {
-        const seconds = Math.ceil((state.acctEmailCooldownUntil - Date.now()) / 1000);
-        if (seconds > 0) { send.disabled = true; send.textContent = `重新发送（${seconds}s）`; }
-        else {
-          send.disabled = !!state.acctEmailConfirming;
-          send.textContent = '发送验证码';
-          if (state.acctEmailCooldownTimer) { clearInterval(state.acctEmailCooldownTimer); state.acctEmailCooldownTimer = null; }
-        }
-      }
+      else if (seconds > 0) { send.disabled = true; send.textContent = `重新发送（${seconds}s）`; }
+      else { send.disabled = !!state.acctEmailConfirming; send.textContent = '发送验证码'; }
     }
     const confirm = $('btnAcctConfirmEmail');
     if (confirm) {
