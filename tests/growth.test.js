@@ -216,6 +216,29 @@ test('retired inviters stop accepting new referrals and do not receive late invi
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
+test('purgeAccount removes account, wallet rewards, orders and invite events in one step', () => {
+  const f = fixture();
+  const { store } = f;
+  store.ensure('purge-user');
+  store.addEntry('purge-user', { amount: 5, kind: 'reward', title: 'test reward' });
+  store.createOrder({ userId: 'purge-user', outTradeNo: 'purge-order', amount: '10.00', channel: 1 });
+  store.data.inviteEvents.push({ inviterId: 'purge-user', inviteeId: 'purge-invitee', ts: f.now() });
+  const result = store.purgeAccount('purge-user');
+  assert.equal(result.account, true);
+  assert.equal(result.entries, 1);
+  assert.equal(result.orders, 1);
+  assert.equal(result.inviteEvents, 1);
+  assert.equal(store.data.accounts['purge-user'], undefined);
+  assert.equal(store.data.entries.some((e) => e.userId === 'purge-user'), false);
+  assert.equal(store.data.orders.some((o) => o.userId === 'purge-user'), false);
+  assert.equal(store.data.inviteEvents.some((e) => e.inviterId === 'purge-user' || e.inviteeId === 'purge-user'), false);
+  const reloaded = new GrowthStore(path.join(f.directory, 'growth.json'), { now: f.now });
+  assert.equal(reloaded.data.accounts['purge-user'], undefined);
+  assert.equal(reloaded.data.orders.some((o) => o.userId === 'purge-user'), false);
+  assert.equal(reloaded.data.entries.some((e) => e.userId === 'purge-user'), false);
+  fs.rmSync(f.directory, { recursive: true, force: true });
+});
+
 test('order retention keeps pending orders and refuses to evict them at capacity', () => {
   const f = fixture();
   const { store } = f;

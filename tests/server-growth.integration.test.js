@@ -268,8 +268,22 @@ test('email verification registers one account and signed mPay callbacks credit 
   const adminLogin = await postJson(`${app}/account/api/login`, { username: 'admin', password: adminPassword });
   assert.equal(adminLogin.response.status, 200, adminLogin.text);
   assert.equal(adminLogin.json.user.emailVerified, false);
+  assert.equal(adminLogin.json.user.isAdmin, true);
   const adminCookie = adminLogin.response.headers.get('set-cookie')?.split(';')[0];
   assert.ok(adminCookie?.startsWith('astra_session='));
+
+  const adminEnter = await postJson(`${app}/account/api/admin/enter`, {}, { cookie: adminCookie });
+  assert.equal(adminEnter.response.status, 200, adminEnter.text);
+  assert.equal(adminEnter.json.redirect, '/admin');
+  const adminSessionSetCookie = adminEnter.response.headers.get('set-cookie') || '';
+  assert.match(adminSessionSetCookie, /^astra_admin=/);
+  assert.match(adminSessionSetCookie, /HttpOnly/);
+  assert.match(adminSessionSetCookie, /SameSite=Strict/);
+  const adminSessionCookie = adminSessionSetCookie.split(';')[0];
+  const adminStateByEnter = await fetch(`${app}/admin/api/state`, { headers: { cookie: `${adminCookie}; ${adminSessionCookie}` } });
+  assert.equal(adminStateByEnter.status, 200);
+  const nonAdminEnter = await postJson(`${app}/account/api/admin/enter`, {}, accountHeaders);
+  assert.equal(nonAdminEnter.response.status, 403, nonAdminEnter.text);
 
   const unauthenticatedBind = await postJson(`${app}/account/api/email/send`, { email: 'admin-bind@example.test' });
   assert.equal(unauthenticatedBind.response.status, 401, unauthenticatedBind.text);
@@ -314,6 +328,19 @@ test('email verification registers one account and signed mPay callbacks credit 
   const currencySwitch = await postJson(`${app}/admin/api/pricing/save`, { currency: 'USD' }, adminHeaders);
   assert.equal(currencySwitch.response.status, 409, currencySwitch.text);
   assert.match(currencySwitch.json.error.message, /CNY 奖励金/);
+  const deleteAdminAccount = await postJson(`${app}/admin/api/account/delete`, { userId: listPayload.users.find((entry) => entry.username === 'admin').id }, adminHeaders);
+  assert.equal(deleteAdminAccount.response.status, 400, deleteAdminAccount.text);
+  assert.match(deleteAdminAccount.json.error.message, /管理员账户不可删除/);
   const deleteFundedAccount = await postJson(`${app}/admin/api/account/delete`, { userId: user.id }, adminHeaders);
-  assert.equal(deleteFundedAccount.response.status, 409, deleteFundedAccount.text);
+  assert.equal(deleteFundedAccount.response.status, 200, deleteFundedAccount.text);
+  assert.ok(!deleteFundedAccount.json.users.some((entry) => entry.id === user.id));
+  const accountsAfterDelete = await fetch(`${app}/admin/api/accounts`, { headers: adminHeaders });
+  const accountsAfterDeletePayload = await accountsAfterDelete.json();
+  assert.ok(!accountsAfterDeletePayload.users.some((entry) => entry.id === user.id));
+  const growthAfterDelete = await fetch(`${app}/admin/api/growth`, { headers: adminHeaders });
+  const growthAfterDeletePayload = await growthAfterDelete.json();
+  assert.ok(!growthAfterDeletePayload.accounts.some((entry) => entry.userId === user.id));
+  assert.ok(!growthAfterDeletePayload.orders.some((entry) => entry.userId === user.id));
+  const meAfterDelete = await fetch(`${app}/account/api/me`, { headers: accountHeaders });
+  assert.equal(meAfterDelete.status, 401);
 });

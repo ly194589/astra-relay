@@ -1125,12 +1125,17 @@ function publicAccountKey(k) {
   return { id: k.id, name: k.name, mask: k.mask, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt || 0 };
 }
 
+function isAdminAccount(user) {
+  return !!user && String(user.usernameLower || user.username || '').toLowerCase() === 'admin';
+}
+
 function publicAccount(user) {
   return {
     id: user.id,
     username: user.username,
     email: user.email || '',
     emailVerified: !!user.emailVerifiedAt,
+    isAdmin: isAdminAccount(user),
     status: user.status,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt || 0,
@@ -2375,17 +2380,15 @@ async function handleAdminApi(req, res, u) {
       const userId = String(body.userId || '').trim();
       const idx = accounts.users.findIndex((u) => u.id === userId);
       if (idx < 0) return sendJson(res, 404, { error: { message: '账号不存在' } });
-      const wallet = growthStore.summary(userId).wallet;
-      const unresolvedRecharge = growthStore.data.orders.some((order) => order.userId === userId && ['pending', 'expired'].includes(order.state) && !order.paidAt);
-      if (wallet.available > 0 || wallet.pending > 0 || unresolvedRecharge) return sendJson(res, 409, { error: { message: '该账号有钱包余额、待到账奖励或尚未确认的充值订单。请先完成结算，或停用账号后再尝试删除' } });
       const removedUser = accounts.users[idx];
+      if (isAdminAccount(removedUser)) return sendJson(res, 400, { error: { message: '管理员账户不可删除' } });
       const priorLedger = [...ledger];
       accounts.users.splice(idx, 1);
       for (let i = ledger.length - 1; i >= 0; i--) if (ledger[i].userId === userId) ledger.splice(i, 1);
       try {
         saveAccountsNow();
         saveLedgerNow();
-        growthStore.retireAccount(userId);
+        growthStore.purgeAccount(userId);
       } catch (error) {
         accounts.users.splice(Math.min(idx, accounts.users.length), 0, removedUser);
         ledger.length = 0;
@@ -2856,9 +2859,15 @@ async function handleAccountApi(req, res, u) {
   }
 
   if (action === 'logout') {
+    const logoutUser = currentAccount(req);
     // 统一账号开启了 SSO 时，退出即全站退出：同时清掉父域 aiclaw_sso Cookie。
     const clearCookies = [sessionCookieHeader(req, '', 0)];
     if (SSO_ENABLED) clearCookies.push(ssoClearCookie());
+    if (logoutUser && isAdminAccount(logoutUser)) {
+      const adminHash = adminSessionHashFromRequest(req);
+      if (adminHash) adminSessions.delete(adminHash);
+      clearCookies.push(adminSessionCookie(req, '', 0));
+    }
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
       'set-cookie': clearCookies,
@@ -2876,6 +2885,15 @@ async function handleAccountApi(req, res, u) {
     const issued = issueAccountKey(user, String(body.name || '').trim().slice(0, 32));
     saveAccountsNow();
     return sendJson(res, 200, { ok: true, user: publicAccount(user), usage: accountUsage(user), createdKey: createdKeyOut(issued) });
+  }
+
+  if (action === 'admin/enter') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    if (user.status !== 'active') return sendJson(res, 403, { error: { message: '账号已被停用，无法进入管理后台' } });
+    if (!isAdminAccount(user)) return sendJson(res, 403, { error: { message: '仅管理员账户可进入管理后台' } });
+    const token = createAdminSession();
+    return sendJson(res, 200, { ok: true, redirect: '/admin' }, { 'set-cookie': adminSessionCookie(req, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)) });
   }
 
   if (action === 'password') {

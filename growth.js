@@ -127,6 +127,41 @@ export class GrowthStore {
     }, { accountIds: [id] });
   }
 
+  // 后台一键删除账号：移除钱包奖励、充值订单、邀请记录与账户资料；保留设备/IP 身份声明用于防刷。
+  purgeAccount(userId) {
+    const id = String(userId || '');
+    if (!id) throw new TypeError('userId required');
+    const snapshotAccounts = { ...this.data.accounts };
+    const snapshotEntries = this.data.entries;
+    const snapshotOrders = this.data.orders;
+    const snapshotInviteEvents = this.data.inviteEvents;
+    try {
+      const hadAccount = Object.hasOwn(this.data.accounts, id);
+      const entries = this.data.entries.filter((e) => String(e.userId) !== id);
+      const orders = this.data.orders.filter((o) => String(o.userId) !== id);
+      const inviteEvents = this.data.inviteEvents.filter((e) => String(e.inviterId) !== id && String(e.inviteeId) !== id);
+      const changed = hadAccount || entries.length !== this.data.entries.length || orders.length !== this.data.orders.length || inviteEvents.length !== this.data.inviteEvents.length;
+      if (!changed) return { account: false, entries: 0, orders: 0, inviteEvents: 0 };
+      delete this.data.accounts[id];
+      this.data.entries = entries;
+      this.data.orders = orders;
+      this.data.inviteEvents = inviteEvents;
+      this.save();
+      return {
+        account: hadAccount,
+        entries: snapshotEntries.length - entries.length,
+        orders: snapshotOrders.length - orders.length,
+        inviteEvents: snapshotInviteEvents.length - inviteEvents.length,
+      };
+    } catch (error) {
+      this.data.accounts = snapshotAccounts;
+      this.data.entries = snapshotEntries;
+      this.data.orders = snapshotOrders;
+      this.data.inviteEvents = snapshotInviteEvents;
+      throw error;
+    }
+  }
+
   isBlacklisted({ email = '', username = '', ip = '' } = {}) {
     const block = this.data.blacklist;
     const normalizedEmail = String(email || '').trim().toLowerCase();
