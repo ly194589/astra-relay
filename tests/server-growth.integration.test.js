@@ -274,7 +274,7 @@ test('email verification registers one account and signed mPay callbacks credit 
   const growthPayload = await growth.json();
   const wallet = growthPayload.accounts.find((entry) => entry.userId === user.id).wallet;
   assert.equal(wallet.available, 11);
-  assert.equal(wallet.pending, 3.5);
+  assert.equal(wallet.pending, 2, 'non-invited payer gets no recharge rebate');
   const order = growthPayload.orders.find((entry) => entry.outTradeNo === recharge.json.outTradeNo);
   assert.equal(order.state, 'paid');
 
@@ -340,7 +340,7 @@ test('email verification registers one account and signed mPay callbacks credit 
   const adminWalletAfterReconcile = await fetch(`${app}/account/api/growth`, { headers: { cookie: adminCookie } });
   const adminWalletPayload = await adminWalletAfterReconcile.json();
   assert.equal(adminWalletPayload.wallet.available, 20);
-  assert.equal(adminWalletPayload.wallet.pending, 3);
+  assert.equal(adminWalletPayload.wallet.pending, 0);
   const confirmAgain = await fetch(`${app}/account/api/recharge/status?outTradeNo=${encodeURIComponent(adminRecharge.json.outTradeNo)}`, { headers: { cookie: adminCookie } });
   assert.equal((await confirmAgain.json()).order.state, 'paid');
   const adminWalletAgain = await fetch(`${app}/account/api/growth`, { headers: { cookie: adminCookie } });
@@ -392,6 +392,21 @@ test('email verification registers one account and signed mPay callbacks credit 
   assert.equal(ssoGrowthAfter.wallet.available, 1);
   assert.equal(ssoGrowthAfter.wallet.pending, 2);
   assert.equal(ssoGrowthAfter.invite.invitedBy, user.id);
+
+  // 被邀请人充值：本人只到账本金，邀请人获得首充 15% 返利（7 天后可用）。
+  const ssoRecharge = await postJson(`${app}/account/api/recharge`, { amount: '5.00', channel: 1 }, { cookie: ssoSession });
+  assert.equal(ssoRecharge.response.status, 200, ssoRecharge.text);
+  mpay.markPaid(ssoRecharge.json.orderNo);
+  const ssoRechargeStatus = await fetch(`${app}/account/api/recharge/status?outTradeNo=${encodeURIComponent(ssoRecharge.json.outTradeNo)}`, { headers: { cookie: ssoSession } });
+  assert.equal((await ssoRechargeStatus.json()).order.state, 'paid');
+  const ssoGrowthAfterRecharge = await (await fetch(`${app}/account/api/growth`, { headers: { cookie: ssoSession } })).json();
+  assert.equal(ssoGrowthAfterRecharge.wallet.available, 6);
+  assert.equal(ssoGrowthAfterRecharge.wallet.pending, 2);
+  assert.equal(ssoGrowthAfterRecharge.rewards.some((r) => r.kind === 'rebate'), false);
+  const inviterGrowthAfterRecharge = await (await fetch(`${app}/account/api/growth`, { headers: { cookie: accountCookie } })).json();
+  assert.equal(inviterGrowthAfterRecharge.wallet.available, 11);
+  assert.equal(inviterGrowthAfterRecharge.wallet.pending, 2.75);
+  assert.ok(inviterGrowthAfterRecharge.rewards.some((r) => r.kind === 'rebate' && /好友首次充值返利 15%/.test(r.title) && r.amount === 0.75));
 
   const duplicateEmailSend = await postJson(`${app}/account/api/email/send`, { email: 'growth-integration@example.test' }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.3' });
   assert.equal(duplicateEmailSend.response.status, 409, duplicateEmailSend.text);

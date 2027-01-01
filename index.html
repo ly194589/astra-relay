@@ -668,7 +668,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
           </div>
           <div class="card card-pad">
             <div class="flex between"><b>邀请好友得奖励</b><span class="pill amber">双方各 ¥1</span></div>
-            <p class="muted small">注册礼、首次调用奖励与充值返利统一记入奖励钱包，可抵扣 API 调用费用。</p>
+            <p class="muted small">注册礼、首次调用奖励与邀请好友返利统一记入奖励钱包，可抵扣 API 调用费用。</p>
             <button class="btn sm" type="button" data-nav="growth">查看钱包与邀请 →</button>
           </div>
         </div>
@@ -743,7 +743,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             </section>
             <section class="card card-pad" aria-labelledby="rechargeHeading">
               <h3 class="card-title" id="rechargeHeading">账户充值</h3>
-              <p class="card-sub">支付成功后将更新余额。充值返利将在确认后延迟到账。</p>
+              <p class="card-sub">支付成功后将更新余额。邀请返利将在好友确认充值后延迟 7 天到账。</p>
               <form id="rechargeForm" style="margin-top:14px;">
                 <div class="field"><label for="rechargeAmount">充值金额（CNY）</label><input class="input" id="rechargeAmount" type="number" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="5.00" required /></div>
                 <div class="field"><label for="rechargeChannel">支付方式</label><select class="input" id="rechargeChannel"><option value="1">微信支付</option><option value="2">支付宝</option></select></div>
@@ -766,13 +766,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
           </div>
 
           <div class="mt-16">
-            <h3 class="card-title" style="margin:0 0 11px;">新用户奖励</h3>
+            <h3 class="card-title" style="margin:0 0 11px;">新用户与邀请奖励</h3>
             <div class="growth-reward-grid">
               <div class="card growth-reward"><span class="pill purple">注册礼</span><strong>¥3</strong><span>注册奖励分期到账</span></div>
               <div class="card growth-reward"><span class="pill blue">首次调用</span><strong>¥2</strong><span>首次成功调用后发放</span></div>
               <div class="card growth-reward"><span class="pill green">邀请双方</span><strong>各 ¥1</strong><span>好友首次成功调用后发放</span></div>
-              <div class="card growth-reward"><span class="pill amber">首次充值</span><strong>返 15%</strong><span>充值确认后延迟 7 天</span></div>
-              <div class="card growth-reward"><span class="pill gray">后续充值</span><strong>返 8%</strong><span>充值确认后延迟 7 天</span></div>
+              <div class="card growth-reward"><span class="pill amber">好友首次充值</span><strong>返 15%</strong><span>返给邀请人 · 确认后 7 天到账</span></div>
+              <div class="card growth-reward"><span class="pill gray">好友后续充值</span><strong>返 8%</strong><span>返给邀请人 · 确认后 7 天到账</span></div>
             </div>
           </div>
 
@@ -781,7 +781,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             <div class="table-wrap wallet-table" tabindex="0" role="region" aria-label="钱包流水"><table class="tbl"><thead><tr><th scope="col">时间</th><th scope="col">流水内容</th><th scope="col">金额</th><th scope="col">状态</th><th scope="col">可用时间 / 到期时间</th></tr></thead><tbody id="growthRewardsTbody"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody></table></div>
           </div>
 
-          <div class="banner-tip mt-16" id="growthPolicyTip">奖励金不可提现，可用于抵扣以人民币计费的 API 调用费用。每笔奖励到账后 14 天过期。同 IP 或设备的账号仅可领取一次注册与首次调用奖励。</div>
+          <div class="banner-tip mt-16" id="growthPolicyTip">奖励金不可提现，可用于抵扣以人民币计费的 API 调用费用。被邀请人充值后，邀请人获得首充 15%、后续充值 8% 返利，确认支付 7 天后可抵扣。每笔奖励到账后 14 天过期。同 IP 或设备的账号仅可领取一次注册、首次调用和邀请奖励。</div>
         </div>
       </section>
 

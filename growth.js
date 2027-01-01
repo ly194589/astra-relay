@@ -393,26 +393,46 @@ export class GrowthStore {
     // already marked the record expired while the callback was delayed in transit.
     if (row.state !== 'pending' && row.state !== 'expired') return { ok: false, code: 'ORDER_NOT_PENDING' };
     const userId = String(row.userId);
+    const previousAccount = this.data.accounts[userId];
+    const inviterId = String(previousAccount?.invitedBy || '');
     const priorOrder = { ...row };
     const priorEntries = this.data.entries;
-    const priorAccount = this.data.accounts[userId] ? { ...this.data.accounts[userId] } : null;
+    const priorAccounts = new Map([[userId, previousAccount ? { ...previousAccount } : null]]);
+    if (inviterId && inviterId !== userId) {
+      const previousInviter = this.data.accounts[inviterId];
+      priorAccounts.set(inviterId, previousInviter ? { ...previousInviter } : null);
+    }
     try {
       row.state = 'paid'; row.orderNo = String(orderNo || row.orderNo || ''); row.paidAt = Number(paidAt) > 0 ? Number(paidAt) * 1000 : this.now();
       row.creditedAt = this.now();
       const account = this.ensure(userId);
       const amountNum = Number(row.amount);
       this.createEntry(userId, { amount: amountNum, kind: 'topup', title: '账户充值', ref: row.outTradeNo, idempotencyKey: `topup:${row.outTradeNo}` });
-      const rebateRate = account.riskBlocked ? 0 : (account.topups === 0 ? 0.15 : 0.08);
+      const firstTopup = account.topups === 0;
       account.topups++;
-      const rebateAvailableAt = this.now() + 7 * DAY;
-      if (rebateRate > 0) this.createEntry(userId, { amount: round8(amountNum * rebateRate), kind: 'rebate', title: account.topups === 1 ? '首次充值返利 15%' : '充值返利 8%', availableAt: rebateAvailableAt, expiresAt: rebateAvailableAt + 14 * DAY, ref: row.outTradeNo, idempotencyKey: `rebate:${row.outTradeNo}` });
+      // 充值返利只发给邀请人：被邀请人首充返 15%，后续充值返 8%；受邀账号或被邀请人命中风控时不发放。
+      if (inviterId && inviterId !== userId && !account.riskBlocked) {
+        const inviter = this.data.accounts[inviterId];
+        if (inviter && !inviter.deletedAt && !inviter.riskBlocked) {
+          const rebateRate = firstTopup ? 0.15 : 0.08;
+          const rebateAvailableAt = this.now() + 7 * DAY;
+          this.createEntry(inviterId, {
+            amount: round8(amountNum * rebateRate), kind: 'rebate',
+            title: firstTopup ? '好友首次充值返利 15%' : '好友后续充值返利 8%',
+            availableAt: rebateAvailableAt, expiresAt: rebateAvailableAt + 14 * DAY, ref: row.outTradeNo,
+            idempotencyKey: `rebate:${row.outTradeNo}`,
+          });
+        }
+      }
       this.save();
     } catch (error) {
       for (const key of Object.keys(row)) if (!Object.hasOwn(priorOrder, key)) delete row[key];
       Object.assign(row, priorOrder);
       this.data.entries = priorEntries;
-      if (priorAccount) this.data.accounts[userId] = priorAccount;
-      else delete this.data.accounts[userId];
+      for (const [id, snapshot] of priorAccounts) {
+        if (snapshot) this.data.accounts[id] = snapshot;
+        else delete this.data.accounts[id];
+      }
       throw error;
     }
     return { ok: true, duplicate: false, order: row };

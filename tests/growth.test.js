@@ -55,21 +55,40 @@ test('successful invite rewards are idempotent and limited per inviter per day',
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
-test('paid recharge credits once, schedules first and repeat rebates, and applies earliest expiry first', () => {
+test('recharge principal credits payer while first and repeat rebates credit the inviter', () => {
   const f = fixture();
   const { store } = f;
-  store.createOrder({ userId: 'u1', outTradeNo: 'o1', orderNo: 'm1', amount: '20.00', channel: 1 });
+  const inviteCode = store.summary('inviter').invite.code;
+  assert.equal(store.linkInvitee('invitee', inviteCode), true);
+
+  // 未被邀请的用户充值只有本金，没有充值返利。
+  store.createOrder({ userId: 'non-invited', outTradeNo: 'o0', orderNo: 'm0', amount: '20.00', channel: 1 });
+  assert.equal(store.confirmPaid({ outTradeNo: 'o0', orderNo: 'm0', channel: 1, amount: '20.00' }).ok, true);
+  assert.equal(store.summary('non-invited').wallet.available, 20);
+  assert.equal(store.summary('non-invited').wallet.pending, 0);
+
+  store.createOrder({ userId: 'invitee', outTradeNo: 'o1', orderNo: 'm1', amount: '20.00', channel: 1 });
   assert.equal(store.confirmPaid({ outTradeNo: 'o1', orderNo: 'm1', channel: 1, amount: '20.00' }).ok, true);
   assert.equal(store.confirmPaid({ outTradeNo: 'o1', orderNo: 'm1', channel: 1, amount: '20.00' }).duplicate, true);
-  assert.equal(store.summary('u1').wallet.available, 20);
-  assert.equal(store.summary('u1').wallet.pending, 3);
+  assert.equal(store.summary('invitee').wallet.available, 20);
+  assert.equal(store.summary('invitee').wallet.pending, 0);
+  assert.equal(store.summary('inviter').wallet.available, 0);
+  assert.equal(store.summary('inviter').wallet.pending, 3);
+  const firstRebate = store.summary('inviter').rewards.find((r) => r.kind === 'rebate');
+  assert.match(firstRebate.title, /好友首次充值返利 15%/);
   f.advance(7 * 86400000);
-  assert.equal(store.summary('u1').wallet.available, 23);
-  store.createOrder({ userId: 'u1', outTradeNo: 'o2', orderNo: 'm2', amount: '10.00', channel: 2 });
+  assert.equal(store.summary('inviter').wallet.available, 3);
+  assert.equal(store.summary('invitee').wallet.available, 20);
+
+  store.createOrder({ userId: 'invitee', outTradeNo: 'o2', orderNo: 'm2', amount: '10.00', channel: 2 });
   store.confirmPaid({ outTradeNo: 'o2', orderNo: 'm2', channel: 2, amount: '10.00' });
-  assert.equal(store.summary('u1').wallet.pending, 0.8);
-  assert.equal(store.consume('u1', 23), 23);
-  assert.equal(store.summary('u1').wallet.available, 10);
+  assert.equal(store.summary('invitee').wallet.available, 30);
+  assert.equal(store.summary('inviter').wallet.pending, 0.8);
+  const secondRebate = store.summary('inviter').rewards.find((r) => r.kind === 'rebate' && r.status === 'pending');
+  assert.match(secondRebate.title, /好友后续充值返利 8%/);
+  assert.equal(store.consume('inviter', 3), 3);
+  f.advance(7 * 86400000);
+  assert.equal(store.summary('inviter').wallet.available, 0.8);
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
@@ -107,9 +126,11 @@ test('summary persists a newly issued invite code across restarts', () => {
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
-test('payment settlement commits order, principal, rebate and topup count with one save', () => {
+test('payment settlement commits order, principal, inviter rebate and topup count with one save', () => {
   const f = fixture();
   const { store } = f;
+  const inviteCode = store.summary('u-inviter').invite.code;
+  assert.equal(store.linkInvitee('u-atomic', inviteCode), true);
   store.createOrder({ userId: 'u-atomic', outTradeNo: 'atomic-1', orderNo: 'm-atomic-1', amount: '10.00', channel: 1 });
   let saves = 0;
   const originalSave = store.save.bind(store);
@@ -119,6 +140,9 @@ test('payment settlement commits order, principal, rebate and topup count with o
   assert.equal(store.data.orders[0].state, 'paid');
   assert.equal(store.data.accounts['u-atomic'].topups, 1);
   assert.equal(store.data.entries.filter((e) => e.ref === 'atomic-1').length, 2);
+  assert.equal(store.data.entries.find((e) => e.kind === 'rebate').userId, 'u-inviter');
+  assert.equal(store.summary('u-atomic').wallet.pending, 0);
+  assert.equal(store.summary('u-inviter').wallet.pending, 1.5);
   assert.equal(store.confirmPaid({ outTradeNo: 'atomic-1', orderNo: 'm-atomic-1', channel: 1, amount: '10.00' }).duplicate, true);
   assert.equal(saves, 1, 'duplicate callbacks do not persist a second credit');
   store.save = originalSave;
@@ -196,6 +220,10 @@ test('risk-blocked inviters do not receive invite rewards', () => {
   assert.equal(store.summary('blocked-inviter').wallet.available, 0);
   assert.equal(store.data.inviteEvents.length, 0);
   assert.equal(store.summary('eligible-invitee').wallet.available, 2);
+  store.createOrder({ userId: 'eligible-invitee', outTradeNo: 'blocked-inviter-recharge', orderNo: 'm-blocked', amount: '10.00', channel: 1 });
+  assert.equal(store.confirmPaid({ outTradeNo: 'blocked-inviter-recharge', orderNo: 'm-blocked', channel: 1, amount: '10.00' }).ok, true);
+  assert.equal(store.summary('blocked-inviter').wallet.pending, 0, 'risk-blocked inviter gets no recharge rebate');
+  assert.equal(store.summary('eligible-invitee').wallet.pending, 0, 'rebate is never paid to the payer');
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 
@@ -236,6 +264,22 @@ test('purgeAccount removes account, wallet rewards, orders and invite events in 
   assert.equal(reloaded.data.accounts['purge-user'], undefined);
   assert.equal(reloaded.data.orders.some((o) => o.userId === 'purge-user'), false);
   assert.equal(reloaded.data.entries.some((e) => e.userId === 'purge-user'), false);
+  fs.rmSync(f.directory, { recursive: true, force: true });
+});
+
+test('deleted inviters are not recreated and receive no recharge rebate', () => {
+  const f = fixture();
+  const { store } = f;
+  const inviteCode = store.summary('deleted-inviter').invite.code;
+  assert.equal(store.linkInvitee('invitee-after-delete', inviteCode), true);
+  store.purgeAccount('deleted-inviter');
+  assert.equal(store.data.accounts['deleted-inviter'], undefined);
+  store.createOrder({ userId: 'invitee-after-delete', outTradeNo: 'after-delete-1', orderNo: 'm-after-delete-1', amount: '10.00', channel: 1 });
+  assert.equal(store.confirmPaid({ outTradeNo: 'after-delete-1', orderNo: 'm-after-delete-1', channel: 1, amount: '10.00' }).ok, true);
+  assert.equal(store.data.accounts['deleted-inviter'], undefined);
+  assert.equal(store.data.entries.some((e) => e.kind === 'rebate'), false);
+  assert.equal(store.summary('invitee-after-delete').wallet.available, 10);
+  assert.equal(store.summary('invitee-after-delete').wallet.pending, 0);
   fs.rmSync(f.directory, { recursive: true, force: true });
 });
 

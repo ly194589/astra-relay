@@ -2703,7 +2703,7 @@ async function handleAccountApi(req, res, u) {
     return sendJson(res, 200, {
       ok: true, ...summary, rechargeEnabled: !rechargeDisabledReason, rechargeDisabledReason,
       policy: {
-        notice: '奖励金不可提现，仅可抵扣 API 调用费用。注册奖励分三期到账，每期到账后 14 天过期。充值返利延迟 7 天到账并于 14 天后过期。',
+        notice: '奖励金不可提现，仅可抵扣 API 调用费用。注册奖励分三期到账，每期到账后 14 天过期。被邀请人充值后，邀请人获得首充 15%、后续充值 8% 返利，确认支付 7 天后到账并于 14 天后过期。',
         message: `同 IP 或设备仅限一次奖励。邀请奖励在受邀用户完成首次成功调用后发放，每日最多 ${growthStore.dailyInviteLimit} 位。异常注册、一次性邮箱和黑名单会被拦截。`,
       },
     });
