@@ -771,6 +771,7 @@ const MAX_ACCOUNT_KEYS = 10;
 const USERNAME_RE = /^[A-Za-z0-9_\-.·\u4e00-\u9fa5]{2,24}$/;
 const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
 const emailChallenges = new Map();
+const emailBindChallenges = new Map();
 const emailSendLimits = new Map();
 const emailRegistrationTokens = new Map();
 const EMAIL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
@@ -1041,6 +1042,79 @@ function confirmEmailVerification(req, emailValue, codeValue) {
   emailRegistrationTokens.set(key, { email, ipHash: challenge.ipHash, expiresAt: Date.now() + EMAIL_REGISTRATION_TTL_MS });
   emailChallenges.delete(email);
   return { ok: true, email, token };
+}
+
+// 登录后的邮箱绑定 / 换绑：验证码只发往新邮箱，校验通过后才写入账号并标记已验证。
+async function sendAccountEmailVerification(req, res, body) {
+  const user = currentAccount(req);
+  if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+  const email = normalizeEmail(body.email);
+  if (!EMAIL_RE.test(email) || email.length > 254) return sendJson(res, 400, { error: { message: '请输入有效邮箱地址' } });
+  if (emailIsBlacklisted(email)) return sendJson(res, 400, { error: { message: '该邮箱域名暂不支持绑定' } });
+  if (normalizeEmail(user.email) === email && user.emailVerifiedAt) return sendJson(res, 400, { error: { message: '该邮箱已是当前账号绑定的邮箱' } });
+  if (accounts.users.some((entry) => entry.id !== user.id && normalizeEmail(entry.email) === email)) {
+    return sendJson(res, 409, { error: { message: '该邮箱已关联其他账号' } });
+  }
+  const now = Date.now();
+  const ip = getClientIp(req);
+  const ipHash = growthStore.hashIdentity(ip);
+  const emailKey = `be:${email}`;
+  const ipKey = `i:${ipHash}`;
+  if (now - (emailSendLimits.get(emailKey) || 0) < 60_000 || now - (emailSendLimits.get(ipKey) || 0) < 30_000) {
+    return sendJson(res, 429, { error: { message: '验证码发送过于频繁，请稍后再试' } }, { 'retry-after': '60' });
+  }
+  if (!smtpConfigured()) return sendJson(res, 503, { error: { message: '邮箱验证服务尚未配置，请联系管理员配置 SMTP 服务' } });
+  emailSendLimits.set(emailKey, now); emailSendLimits.set(ipKey, now);
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  try {
+    const secure = !['0', 'false', 'no'].includes(String(process.env.SMTP_SECURE || 'true').toLowerCase());
+    await sendSmtpMail({
+      host: String(process.env.SMTP_HOST).trim(),
+      port: Number(process.env.SMTP_PORT || (secure ? 465 : 587)),
+      secure,
+      user: process.env.SMTP_USER || '', pass: process.env.SMTP_PASS || '', from: process.env.SMTP_FROM,
+      to: email, subject: 'ASTRA Relay 邮箱绑定验证码',
+      text: `你正在为 ASTRA Relay 账号「${user.username}」绑定邮箱 ${email}，验证码是 ${code}，10 分钟内有效。若非本人操作，请忽略此邮件。`,
+    });
+  } catch (error) {
+    console.error('[astra-relay] SMTP bind email failed:', String(error.message || error).slice(0, 240));
+    return sendJson(res, 502, { error: { message: '验证码邮件发送失败，请稍后重试' } });
+  }
+  if (!emailBindChallenges.has(user.id) && emailBindChallenges.size >= 10000) emailBindChallenges.delete(emailBindChallenges.keys().next().value);
+  emailBindChallenges.set(user.id, {
+    email, hash: emailCodeHash(`${user.id}:${email}`, code),
+    expiresAt: now + EMAIL_CHALLENGE_TTL_MS, attempts: 0, ipHash,
+  });
+  for (const [key, challenge] of emailBindChallenges) if (challenge.expiresAt <= now) emailBindChallenges.delete(key);
+  for (const [key, ts] of emailSendLimits) if (now - ts > 5 * 60_000) emailSendLimits.delete(key);
+  return sendJson(res, 200, { ok: true, message: '验证码已发送，请检查收件箱和垃圾邮件' });
+}
+
+function confirmAccountEmailVerification(req, user, emailValue, codeValue) {
+  const email = normalizeEmail(emailValue);
+  if (!EMAIL_RE.test(email) || email.length > 254) return { ok: false, message: '请输入有效邮箱地址' };
+  const challenge = emailBindChallenges.get(user.id);
+  if (!challenge || challenge.expiresAt < Date.now()) {
+    if (challenge) emailBindChallenges.delete(user.id);
+    return { ok: false, message: '验证码不存在或已过期，请重新发送' };
+  }
+  if (challenge.email !== email) return { ok: false, message: '请为当前填写的邮箱重新发送验证码' };
+  if (challenge.ipHash !== growthStore.hashIdentity(getClientIp(req))) return { ok: false, message: '请在发送验证码的网络环境中完成验证' };
+  if (challenge.attempts >= 5) { emailBindChallenges.delete(user.id); return { ok: false, message: '验证码尝试次数过多，请重新发送' }; }
+  challenge.attempts++;
+  if (!safeEq(emailCodeHash(`${user.id}:${email}`, String(codeValue || '').trim()), challenge.hash)) {
+    return { ok: false, message: '验证码不正确' };
+  }
+  if (accounts.users.some((entry) => entry.id !== user.id && normalizeEmail(entry.email) === email)) {
+    emailBindChallenges.delete(user.id);
+    return { ok: false, message: '该邮箱已关联其他账号' };
+  }
+  const previousEmail = normalizeEmail(user.email);
+  user.email = email;
+  user.emailVerifiedAt = Date.now();
+  emailBindChallenges.delete(user.id);
+  saveAccountsNow();
+  return { ok: true, email, previousEmail };
 }
 
 function activeAccountKeys(user) {
@@ -2635,6 +2709,17 @@ async function handleAccountApi(req, res, u) {
     const result = confirmEmailVerification(req, body.email, body.code);
     if (!result.ok) return sendJson(res, 400, { error: { message: result.message } });
     return sendJson(res, 200, { ok: true, message: '邮箱验证成功，可继续提交注册申请' }, { 'set-cookie': emailRegistrationCookie(req, result.token, Math.floor(EMAIL_REGISTRATION_TTL_MS / 1000)) });
+  }
+  if (action === 'email/send') return sendAccountEmailVerification(req, res, body);
+  if (action === 'email/confirm') {
+    const user = currentAccount(req);
+    if (!user) return sendJson(res, 401, { error: { message: '请先登录' } });
+    const result = confirmAccountEmailVerification(req, user, body.email, body.code);
+    if (!result.ok) return sendJson(res, 400, { error: { message: result.message } });
+    const message = result.previousEmail && result.previousEmail !== result.email
+      ? '邮箱已更换并验证成功'
+      : (result.previousEmail === result.email ? '邮箱验证成功' : '邮箱已绑定并验证成功');
+    return sendJson(res, 200, { ok: true, message, user: publicAccount(user), usage: accountUsage(user), pricing: publicPricing() });
   }
 
   if (action === 'register') {

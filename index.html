@@ -1219,6 +1219,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     deviceId: '',
     paymentReturnOrderNo: '',
     paymentCreating: false,
+    acctEmailSending: false,
+    acctEmailConfirming: false,
+    acctEmailCooldownUntil: 0,
+    acctEmailCooldownTimer: null,
   };
   let msgSeq = 0;
   const $ = (id) => document.getElementById(id);
@@ -1321,16 +1325,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
   function rechargeDisabledReason(data) {
     if (data?.rechargeEnabled === false) return data.rechargeDisabledReason || '充值暂不可用，请联系管理员。';
-    if (!state.user?.emailVerified) return '此账号尚未验证邮箱。请联系管理员处理后再充值。';
     if (state.pricing?.currency === 'USD') return '当前 API 费率使用美元，人民币钱包充值暂不可用。';
     return '';
   }
+  function rechargeNeedsEmail() {
+    return !state.user?.emailVerified;
+  }
   function updateRechargeControls() {
-    const reason = rechargeDisabledReason(state.growth);
+    const disabledReason = rechargeDisabledReason(state.growth);
+    const needsEmail = !disabledReason && rechargeNeedsEmail();
     const availability = $('rechargeAvailability');
-    availability.textContent = reason;
-    availability.hidden = !reason;
-    $('btnRecharge').disabled = state.paymentCreating || !!reason;
+    const hint = disabledReason || (needsEmail ? '此账号尚未验证邮箱。点击「前往支付」将前往账户信息绑定并验证邮箱，验证后即可充值。' : '');
+    availability.textContent = hint;
+    availability.hidden = !hint;
+    availability.className = 'growth-status' + (needsEmail ? ' error' : '');
+    $('btnRecharge').disabled = state.paymentCreating || !!disabledReason;
+    $('btnRecharge').title = needsEmail ? '请先绑定并验证邮箱' : '';
   }
   function setRechargeStatus(message, kind) {
     const status = $('rechargeStatus');
@@ -1481,17 +1491,40 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
   async function submitRecharge(ev) {
     ev.preventDefault();
-    if (!state.user || state.paymentCreating || rechargeDisabledReason(state.growth)) return;
+    if (!state.user || state.paymentCreating) return;
+    const disabledReason = rechargeDisabledReason(state.growth);
+    if (disabledReason) { setRechargeStatus(disabledReason, 'error'); return; }
+    if (rechargeNeedsEmail()) {
+      setRechargeStatus('请先在「账户信息」绑定并验证邮箱，验证后即可充值。', 'error');
+      toast('请先绑定并验证邮箱后再充值');
+      navigate('settings');
+      setTimeout(() => {
+        const el = $('acctEmailInput');
+        if (el) { el.focus(); try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {} }
+      }, 120);
+      return;
+    }
     const epoch = state.growthAccountEpoch;
     const isCurrent = () => state.growthAccountEpoch === epoch;
     const amount = Number($('rechargeAmount').value);
     if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000) { setRechargeStatus('请输入 ¥0.01 至 ¥1,000,000.00 的充值金额。', 'error'); return; }
+    // 在用户点击的同步阶段预先打开支付窗口，避免异步创建订单后被浏览器拦截弹窗。
+    let payWindow = null;
+    try {
+      payWindow = window.open('', '_blank');
+      if (payWindow) {
+        try {
+          payWindow.document.write('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>正在创建支付订单…</title></head><body style="margin:0;font-family:system-ui,sans-serif;background:#0b1020;color:#cbd5e1;display:flex;align-items:center;justify-content:center;min-height:100vh;"><p>正在创建支付订单，请稍候…</p></body></html>');
+          payWindow.document.close();
+        } catch {}
+      }
+    } catch { payWindow = null; }
     state.paymentCreating = true;
     updateRechargeControls();
     setRechargeStatus('正在创建支付订单…');
     try {
       const result = await apiFetch('/account/api/recharge', { amount: amount.toFixed(2), channel: Number($('rechargeChannel').value) });
-      if (!isCurrent()) return;
+      if (!isCurrent()) { try { if (payWindow && !payWindow.closed) payWindow.close(); } catch {} return; }
       let paymentUrl;
       try { paymentUrl = new URL(result?.paymentUrl); } catch { throw new Error('支付链接格式无效，请联系管理员'); }
       if (paymentUrl.protocol !== 'https:' || paymentUrl.username || paymentUrl.password) throw new Error('支付链接不安全，已阻止打开');
@@ -1501,8 +1534,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       const link = $('rechargePaymentLink');
       link.href = paymentUrl.href;
       link.classList.remove('hidden');
-      setRechargeStatus(`订单已创建${orderNo}。请前往支付，完成后刷新钱包数据。`, 'success');
+      let opened = false;
+      if (payWindow && !payWindow.closed) {
+        try { payWindow.opener = null; payWindow.location.href = paymentUrl.href; opened = true; } catch {}
+      }
+      if (opened) setRechargeStatus(`订单已创建${orderNo}。已在新窗口打开支付页面，支付完成后刷新钱包数据。`, 'success');
+      else setRechargeStatus(`订单已创建${orderNo}。请点击下方「前往支付（新窗口）」完成支付，完成后刷新钱包数据。`, 'success');
     } catch (err) {
+      try { if (payWindow && !payWindow.closed) payWindow.close(); } catch {}
       if (isCurrent()) setRechargeStatus('创建充值订单失败。' + (err.message || '请稍后重试'), 'error');
     } finally {
       if (isCurrent()) { state.paymentCreating = false; updateRechargeControls(); }
@@ -1553,6 +1592,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
   function clearCurrentAccount() {
     resetGrowthAccount();
+    state.acctEmailSending = false;
+    state.acctEmailConfirming = false;
+    state.acctEmailCooldownUntil = 0;
+    if (state.acctEmailCooldownTimer) { clearInterval(state.acctEmailCooldownTimer); state.acctEmailCooldownTimer = null; }
     state.user = null; state.usage = null; state.key = ''; state.activeKeyId = ''; state.savedTokens = {};
     writeStore(STORE_KEY, ''); writeStore(STORE_KEY_ID, '');
     state.bill = { days: 30, model: '', offset: 0, limit: 20, total: 0, currencySymbol: '¥' };
@@ -2065,17 +2108,124 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
 
   // ---------- 账户设置 ----------
+  function setAcctEmailStatus(message, kind) {
+    const el = $('acctEmailStatus');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = 'verify-status' + (kind ? ' ' + kind : '');
+  }
+  function updateAcctEmailControls() {
+    const busy = state.acctEmailSending || state.acctEmailConfirming;
+    const send = $('btnAcctSendEmailCode');
+    if (send) {
+      if (state.acctEmailSending) { send.disabled = true; send.textContent = '发送中…'; }
+      else {
+        const seconds = Math.ceil((state.acctEmailCooldownUntil - Date.now()) / 1000);
+        if (seconds > 0) { send.disabled = true; send.textContent = `重新发送（${seconds}s）`; }
+        else {
+          send.disabled = !!state.acctEmailConfirming;
+          send.textContent = '发送验证码';
+          if (state.acctEmailCooldownTimer) { clearInterval(state.acctEmailCooldownTimer); state.acctEmailCooldownTimer = null; }
+        }
+      }
+    }
+    const confirm = $('btnAcctConfirmEmail');
+    if (confirm) {
+      confirm.disabled = busy;
+      confirm.textContent = state.acctEmailConfirming ? '验证中…' : (state.user?.email ? '验证并更换邮箱' : '验证并绑定邮箱');
+    }
+  }
+  function startAcctEmailCooldown(seconds) {
+    state.acctEmailCooldownUntil = Date.now() + seconds * 1000;
+    if (!state.acctEmailCooldownTimer) state.acctEmailCooldownTimer = setInterval(updateAcctEmailControls, 1000);
+    updateAcctEmailControls();
+  }
+  async function sendAccountEmailCode() {
+    if (!state.user || state.acctEmailSending || state.acctEmailConfirming) return;
+    const input = $('acctEmailInput');
+    if (!input) return;
+    const email = input.value.trim().toLowerCase();
+    if (!email || !input.checkValidity()) { input.reportValidity(); return; }
+    if (Date.now() < state.acctEmailCooldownUntil) return;
+    state.acctEmailSending = true;
+    updateAcctEmailControls();
+    setAcctEmailStatus('正在发送验证码…');
+    try {
+      const result = await apiFetch('/account/api/email/send', { email });
+      const retrySeconds = Math.min(300, Math.max(15, Number(result && result.retryAfterSeconds) || 60));
+      startAcctEmailCooldown(retrySeconds);
+      const currentInput = $('acctEmailInput');
+      if (currentInput && currentInput.value.trim().toLowerCase() === email) {
+        const codeInput = $('acctEmailCode');
+        if (codeInput) { codeInput.value = ''; codeInput.focus(); }
+        setAcctEmailStatus('验证码已发送至 ' + email + '，请检查收件箱和垃圾邮件，10 分钟内有效。', 'success');
+      } else {
+        setAcctEmailStatus('验证码已发往之前填写的邮箱。');
+      }
+    } catch (err) {
+      if (err.status === 429) startAcctEmailCooldown(Math.max(1, Math.min(300, err.retryAfter || 60)));
+      setAcctEmailStatus('发送失败。' + (err.message || '请稍后重试'), 'error');
+    } finally {
+      state.acctEmailSending = false;
+      updateAcctEmailControls();
+    }
+  }
+  async function confirmAccountEmailChange() {
+    if (!state.user || state.acctEmailConfirming || state.acctEmailSending) return;
+    const input = $('acctEmailInput');
+    const codeInput = $('acctEmailCode');
+    if (!input || !codeInput) return;
+    const email = input.value.trim().toLowerCase();
+    const code = codeInput.value.trim();
+    if (!email || !input.checkValidity()) { input.reportValidity(); return; }
+    if (!/^\d{6}$/.test(code)) { setAcctEmailStatus('请输入 6 位数字验证码。', 'error'); codeInput.focus(); return; }
+    state.acctEmailConfirming = true;
+    updateAcctEmailControls();
+    setAcctEmailStatus('正在验证邮箱…');
+    try {
+      const result = await apiFetch('/account/api/email/confirm', { email, code });
+      if (!result?.ok) throw new Error(result?.message || '验证码无效或已过期');
+      state.acctEmailCooldownUntil = 0;
+      if (state.acctEmailCooldownTimer) { clearInterval(state.acctEmailCooldownTimer); state.acctEmailCooldownTimer = null; }
+      await refreshAccount(true);
+      updateRechargeControls();
+      setAcctEmailStatus(result.message || '邮箱验证成功', 'success');
+      toast(result.message || '邮箱验证成功');
+    } catch (err) {
+      setAcctEmailStatus('验证失败。' + (err.message || '验证码无效或已过期'), 'error');
+    } finally {
+      state.acctEmailConfirming = false;
+      updateAcctEmailControls();
+    }
+  }
   function renderAcctSettings() {
     const u = state.user;
     if (!u) { $('acctInfoBox').innerHTML = ''; return; }
+    const email = String(u.email || '').trim();
+    const verified = !!u.emailVerified;
     $('acctInfoBox').innerHTML = `
       <div style="display:grid;gap:12px;font-size:13px;">
         <div class="flex between"><span class="muted">用户名</span><b>${esc(u.username)}</b></div>
+        <div class="flex between" style="gap:12px;align-items:flex-start;"><span class="muted" style="white-space:nowrap;">绑定邮箱</span><span style="text-align:right;word-break:break-all;">${email ? `<b>${esc(email)}</b> <span class="pill ${verified ? 'green' : 'amber'}">${verified ? '已验证' : '待验证'}</span>` : '<span class="pill amber">未绑定</span>'}</span></div>
         <div class="flex between"><span class="muted">账号状态</span><span class="pill green">已审核 · 正常</span></div>
         <div class="flex between"><span class="muted">注册时间</span><span class="tnum">${fmtDate(u.createdAt)}</span></div>
         <div class="flex between"><span class="muted">有效 API 密钥</span><span>${u.keys.filter((k) => !k.revokedAt).length} 个</span></div>
       </div>
+      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);">
+        <div style="font-size:13px;font-weight:600;margin-bottom:4px;">${email ? '更换绑定邮箱' : '绑定邮箱'}</div>
+        <p class="small muted" style="margin:0 0 10px;line-height:1.6;">${email ? '输入新邮箱并完成验证码校验后更换生效，验证码将发送至新邮箱。' : '绑定并验证邮箱后即可使用账户充值功能，验证码将发送至该邮箱。'}</p>
+        <div class="field"><label for="acctEmailInput">${email ? '新邮箱地址' : '邮箱地址'}</label><input class="input" id="acctEmailInput" type="email" maxlength="254" placeholder="name@example.com" autocomplete="email"></div>
+        <div class="field"><label for="acctEmailCode">邮箱验证码</label>
+          <div class="flex wrap" style="gap:8px;">
+            <input class="input" id="acctEmailCode" inputmode="numeric" maxlength="6" placeholder="6 位数字验证码" autocomplete="one-time-code" style="flex:1;min-width:130px;">
+            <button class="btn" type="button" id="btnAcctSendEmailCode">发送验证码</button>
+          </div>
+        </div>
+        <button class="btn primary" type="button" id="btnAcctConfirmEmail">${email ? '验证并更换邮箱' : '验证并绑定邮箱'}</button>
+        <p class="verify-status" id="acctEmailStatus" role="status"></p>
+      </div>
       <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--line);"><button class="btn danger" type="button" data-act="logout">退出当前账号</button></div>`;
+    updateAcctEmailControls();
   }
 
   // ---------- 登录 / 注册 ----------
@@ -2750,6 +2900,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   // ---------- 事件绑定 ----------
   function bindEvents() {
     document.addEventListener('click', (e) => {
+      if (e.target.closest('#btnAcctSendEmailCode')) { sendAccountEmailCode(); return; }
+      if (e.target.closest('#btnAcctConfirmEmail')) { confirmAccountEmailChange(); return; }
       const nav = e.target.closest('[data-nav]');
       if (nav) { navigate(nav.dataset.nav); return; }
       const tabAuth = e.target.closest('[data-auth-tab]');

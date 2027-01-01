@@ -1533,6 +1533,7 @@ document.addEventListener('click', async (ev) => {
 async function boot() {
   try {
     state = await api('state');
+    adminAuthenticated = true;
     pricingDirty = false;
     document.body.classList.add('is-auth');
     $('#loginCard').classList.add('hidden');

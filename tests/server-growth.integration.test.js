@@ -144,7 +144,7 @@ test('email verification registers one account and signed mPay callbacks credit 
       PORT: String(appPort),
       DATA_DIR: dataDir,
       ADMIN_PASSWORD: adminPassword,
-      TRUST_PROXY: 'false',
+      TRUST_PROXY: 'true',
       SMTP_HOST: 'localhost',
       SMTP_PORT: String(smtp.port),
       SMTP_SECURE: 'true',
@@ -257,6 +257,59 @@ test('email verification registers one account and signed mPay callbacks credit 
   assert.equal(wallet.pending, 3.5);
   const order = growthPayload.orders.find((entry) => entry.outTradeNo === recharge.json.outTradeNo);
   assert.equal(order.state, 'paid');
+
+  const extractMailCode = (message) => {
+    const lines = message.split(/\r?\n/);
+    const body = lines.slice(lines.indexOf('') + 1).filter(Boolean).join('');
+    const text = Buffer.from(body, 'base64').toString('utf8');
+    return /验证码是 (\d{6})/.exec(text)?.[1] || /验证码是(\d{6})/.exec(text)?.[1];
+  };
+
+  const adminLogin = await postJson(`${app}/account/api/login`, { username: 'admin', password: adminPassword });
+  assert.equal(adminLogin.response.status, 200, adminLogin.text);
+  assert.equal(adminLogin.json.user.emailVerified, false);
+  const adminCookie = adminLogin.response.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(adminCookie?.startsWith('astra_session='));
+
+  const unauthenticatedBind = await postJson(`${app}/account/api/email/send`, { email: 'admin-bind@example.test' });
+  assert.equal(unauthenticatedBind.response.status, 401, unauthenticatedBind.text);
+
+  const firstAdminEmail = 'admin-bind@example.test';
+  const bindSend = await postJson(`${app}/account/api/email/send`, { email: firstAdminEmail }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.1' });
+  assert.equal(bindSend.response.status, 200, bindSend.text);
+  assert.equal(smtp.messages.length, 2);
+  const bindCode = extractMailCode(smtp.messages[1]);
+  assert.match(bindCode || '', /^\d{6}$/);
+  const wrongBindCode = bindCode === '000000' ? '111111' : '000000';
+  const badBindConfirm = await postJson(`${app}/account/api/email/confirm`, { email: firstAdminEmail, code: wrongBindCode }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.1' });
+  assert.equal(badBindConfirm.response.status, 400, badBindConfirm.text);
+  const bindConfirm = await postJson(`${app}/account/api/email/confirm`, { email: firstAdminEmail, code: bindCode }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.1' });
+  assert.equal(bindConfirm.response.status, 200, bindConfirm.text);
+  assert.equal(bindConfirm.json.user.email, firstAdminEmail);
+  assert.equal(bindConfirm.json.user.emailVerified, true);
+  const adminMe = await fetch(`${app}/account/api/me`, { headers: { cookie: adminCookie } });
+  const adminMePayload = await adminMe.json();
+  assert.equal(adminMePayload.user.email, firstAdminEmail);
+  assert.equal(adminMePayload.user.emailVerified, true);
+
+  const adminRecharge = await postJson(`${app}/account/api/recharge`, { amount: '20.00', channel: 2 }, { cookie: adminCookie });
+  assert.equal(adminRecharge.response.status, 200, adminRecharge.text);
+  assert.equal(adminRecharge.json.amount, '20.00');
+
+  const duplicateEmailSend = await postJson(`${app}/account/api/email/send`, { email: 'growth-integration@example.test' }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.3' });
+  assert.equal(duplicateEmailSend.response.status, 409, duplicateEmailSend.text);
+
+  const secondAdminEmail = 'admin-new@example.test';
+  const changeSend = await postJson(`${app}/account/api/email/send`, { email: secondAdminEmail }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.2' });
+  assert.equal(changeSend.response.status, 200, changeSend.text);
+  assert.equal(smtp.messages.length, 3);
+  const changeCode = extractMailCode(smtp.messages[2]);
+  assert.match(changeCode || '', /^\d{6}$/);
+  const changeConfirm = await postJson(`${app}/account/api/email/confirm`, { email: secondAdminEmail, code: changeCode }, { cookie: adminCookie, 'x-forwarded-for': '10.9.0.2' });
+  assert.equal(changeConfirm.response.status, 200, changeConfirm.text);
+  assert.equal(changeConfirm.json.user.email, secondAdminEmail);
+  assert.equal(changeConfirm.json.user.emailVerified, true);
+  assert.match(changeConfirm.json.message, /更换/);
 
   const currencySwitch = await postJson(`${app}/admin/api/pricing/save`, { currency: 'USD' }, adminHeaders);
   assert.equal(currencySwitch.response.status, 409, currencySwitch.text);
