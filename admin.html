@@ -345,8 +345,10 @@ input[type=checkbox] { min-height:0; }
         <div class="row">
           <input id="newModel" placeholder="模型名，如 gpt-6.3-astra" />
           <button id="btnAddModel" class="primary">＋ 新增模型</button>
+          <button id="btnTestAllSources" type="button">一键测试全部源</button>
         </div>
         <p class="muted">这里的模型名就是客户端（OpenAI 兼容接口）里填的 model。新增后在模型卡片里添加多个厂家源：请求按列表顺序尝试，失败（超时 / 非 2xx / 上游报错）自动切换下一个源，失败的源进入冷却。</p>
+        <div id="testAllSourcesResult" class="muted" style="margin-top:10px;"></div>
       </div>
       <div id="models"></div>
     </div>
@@ -1832,6 +1834,41 @@ $('#pwInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#bt
 $('#btnLogout').addEventListener('click', async () => { try { await api('logout', {}); } catch (e) {} adminAuthenticated = false; state = null; switchTab('overview'); showLogin(''); });
 $('#btnRefresh').addEventListener('click', () => { if (adminAuthenticated) { boot(); if (currentTab === 'calls') loadCalls(true); if (currentTab === 'accounts') loadAccounts(true); if (currentTab === 'billing') loadAdminBilling(); } });
 $('#btnAddModel').addEventListener('click', addModel);
+
+function renderTestAllSourcesResult(r) {
+  const el = $('#testAllSourcesResult');
+  if (!el || !r) return;
+  const failures = (r.results || []).filter((x) => !x.ok);
+  let h = '<span class="badge ' + (failures.length ? 'st-warn' : 'st-ok') + '">共测试 ' + Number(r.total) + ' 个源 · 正常 ' + Number(r.passed) + ' · 异常 ' + Number(r.failed) + '</span>';
+  if (failures.length) {
+    h += '<div style="margin-top:8px;line-height:1.8;">' + failures.map((x) => '<div><code class="mono-sm">' + esc(x.modelId) + '</code> / ' + esc(x.sourceName) + '：<span style="color:var(--bad)">' + esc(x.detail || ('HTTP ' + x.status)) + '</span>（' + Number(x.ms) + 'ms）</div>').join('') + '</div>';
+  } else if (Number(r.total) > 0) {
+    h += ' <span style="color:var(--ok)">全部源测试通过</span>';
+  }
+  el.innerHTML = h;
+}
+
+$('#btnTestAllSources').addEventListener('click', async () => {
+  const btn = $('#btnTestAllSources');
+  if (btn.disabled) return;
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '正在测试全部源…';
+  const el = $('#testAllSourcesResult');
+  if (el) el.textContent = '正在依次测试所有已启用源，请稍候…';
+  try {
+    const r = await api('source/test-all', {});
+    if (r.state) state = r.state;
+    render();
+    renderTestAllSourcesResult(r);
+  } catch (e) {
+    if (el) el.textContent = '测试失败：' + (e.message || '请稍后重试');
+    if (e.unauthorized) showLogin('登录已失效，请重新输入密码');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+});
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
 
 async function addModel() {

@@ -2422,6 +2422,38 @@ async function handleAdminApi(req, res, u) {
       return sendJson(res, 200, { ok: r.ok, status: r.status, ms: r.ms, detail: r.detail, state: adminState() });
     }
 
+    if (action === 'source/test-all') {
+      const targets = [];
+      for (const m of config.models || []) {
+        for (const s of m.sources || []) {
+          if (s.enabled !== false) targets.push({ modelId: m.id, source: s });
+        }
+      }
+      const results = new Array(targets.length);
+      let cursor = 0;
+      let passed = 0;
+      let failed = 0;
+      const workers = Array.from({ length: Math.min(8, targets.length) }, async () => {
+        while (cursor < targets.length) {
+          const i = cursor++;
+          const t = targets[i];
+          const r = await testSource(t.source);
+          if (r.ok) passed++; else failed++;
+          results[i] = {
+            modelId: t.modelId,
+            sourceId: t.source.id,
+            sourceName: t.source.name || t.source.id,
+            ok: !!r.ok,
+            status: r.status,
+            ms: r.ms,
+            detail: r.detail,
+          };
+        }
+      });
+      await Promise.all(workers);
+      return sendJson(res, 200, { ok: true, total: targets.length, passed, failed, results, state: adminState() });
+    }
+
     if (action === 'growth/blacklist/add' || action === 'growth/blacklist/remove') {
       try {
         growthStore.updateBlacklist(String(body.kind || ''), String(body.value || ''), action.endsWith('/remove'));
