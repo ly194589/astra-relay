@@ -4,7 +4,7 @@
 严格按照仓库 Dockerfile 的语义：
   FROM node:22-alpine
   WORKDIR /app
-  COPY package.json server.js admin.html index.html growth.js mpay.js smtp.js ./
+  COPY package.json server.js admin.html index.html growth.js mpay.js smtp.js google11da02a1e4a05376.html baidu_verify_codeva-0yRKW9CjQV.html ./
   ENV NODE_ENV=production PORT=8080
   EXPOSE 8080
   CMD ["node", "server.js"]
@@ -32,7 +32,7 @@ BASE_IMAGE = os.environ.get("BASE_IMAGE", "node:22-alpine")
 TAG = os.environ.get("IMAGE_TAG", "latest")
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
-APP_FILES = ["package.json", "server.js", "admin.html", "index.html", "growth.js", "mpay.js", "smtp.js"]
+APP_FILES = ["package.json", "server.js", "admin.html", "index.html", "growth.js", "mpay.js", "smtp.js", "google11da02a1e4a05376.html", "baidu_verify_codeva-0yRKW9CjQV.html"]
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
