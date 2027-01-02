@@ -2150,6 +2150,206 @@ function findSource(modelId, sourceId) {
   return { model: m, source: m.sources[idx], index: idx };
 }
 
+const DEEP_TEST_TIMEOUT_MS = Math.max(3000, Math.min(120000, Number(process.env.DEEP_TEST_TIMEOUT_MS || 20000) || 20000));
+const DEEP_TEST_CONCURRENCY = Math.max(1, Math.min(24, Number(process.env.DEEP_TEST_CONCURRENCY || 10) || 10));
+
+function deepTestBrief(text, maxLen = 180) {
+  let msg = String(text || '').replace(/\s+/g, ' ').trim();
+  try {
+    const j = JSON.parse(text);
+    const e = j && (j.error || j);
+    if (e && typeof e === 'object') msg = String(e.message || e.code || e.detail || e.type || msg);
+    else if (typeof e === 'string') msg = e;
+  } catch {}
+  return msg.slice(0, maxLen);
+}
+
+function classifyDeepTestError(status, text) {
+  const lower = String(text || '').toLowerCase();
+  if (/tls_fingerprint|官方交互式|官方客户端|客户端使用|official.*client|client_not_allowed|client_restricted/.test(lower)) return 'client_restricted';
+  if (/region|地区/.test(lower)) return 'region_restricted';
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 402 || /insufficient (credits|balance|quota)|quota|credit|余额|额度/.test(lower)) return 'quota';
+  if (status === 429) return 'rate_limit';
+  if (status === 404 || /model_not_found|model.*not (found|supported|exist|available)|does not exist|no available channel|no such model|not available to this key/.test(lower)) return 'model_unavailable';
+  if (status === 405) return 'endpoint_unsupported';
+  if (status >= 500) return 'upstream_error';
+  if (status === 400) return 'bad_request';
+  if (status >= 300) return 'http_' + status;
+  return 'unknown';
+}
+
+async function deepFetchText(url, opts, timeoutMs) {
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { ac.abort(new Error('timeout')); } catch {} }, timeoutMs);
+  try {
+    const r = await fetch(url, { ...opts, signal: ac.signal });
+    const text = await r.text();
+    return { ok: true, response: r, text };
+  } catch (e) {
+    if (timedOut || (e && e.name === 'AbortError')) {
+      return { ok: false, timedOut: true, error: `超时（${Math.round(timeoutMs / 1000)} 秒无响应）` };
+    }
+    const cause = e && e.cause;
+    return { ok: false, timedOut: false, error: `连接失败: ${String((cause && (cause.code || cause.message)) || (e && e.message) || e).slice(0, 180)}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseDeepChatResponse(contentType, text) {
+  const ct = String(contentType || '').toLowerCase();
+  if (!ct.includes('text/event-stream')) {
+    let j;
+    try { j = JSON.parse(text); } catch { return { ok: false, detail: '返回内容不是 JSON：' + deepTestBrief(text, 140) }; }
+    if (j && j.error && !Array.isArray(j.choices)) return { ok: false, detail: deepTestBrief(JSON.stringify(j.error)) || '上游返回错误' };
+    if (j && Array.isArray(j.choices) && j.choices.length) {
+      const ch = j.choices[0] || {};
+      const msg = ch.message || {};
+      const reply = String(msg.content || msg.reasoning_content || ch.text || '').slice(0, 80);
+      return { ok: true, reply };
+    }
+    return { ok: false, detail: '返回中没有 choices：' + deepTestBrief(text, 140) };
+  }
+  let saw = false, err = '', reply = '';
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('data:')) continue;
+    const d = t.slice(5).trim();
+    if (!d) continue;
+    if (d === '[DONE]') { saw = true; continue; }
+    try {
+      const j = JSON.parse(d);
+      if (j.error && !j.choices) { err = deepTestBrief(JSON.stringify(j.error)); continue; }
+      const ch = j.choices && j.choices[0];
+      if (ch) {
+        saw = true;
+        const delta = ch.delta || ch.message || {};
+        if (reply.length < 80 && (delta.content || delta.reasoning_content)) reply += String(delta.content || delta.reasoning_content);
+      }
+    } catch {}
+  }
+  if (saw) return { ok: true, reply: reply.slice(0, 80) };
+  return { ok: false, detail: err || '流式返回为空' };
+}
+
+function parseDeepResponsesResponse(contentType, text) {
+  const ct = String(contentType || '').toLowerCase();
+  if (!ct.includes('text/event-stream')) {
+    let j;
+    try { j = JSON.parse(text); } catch { return { ok: false, detail: '返回内容不是 JSON：' + deepTestBrief(text, 140) }; }
+    if (j && j.error) return { ok: false, detail: deepTestBrief(JSON.stringify(j.error)) || '上游返回错误' };
+    if (j && (j.output || j.output_text || j.id || j.status === 'completed')) {
+      let reply = String(j.output_text || '');
+      if (!reply && Array.isArray(j.output)) {
+        for (const item of j.output) for (const part of (item && item.content) || []) {
+          if (part && typeof part.text === 'string') reply += part.text;
+        }
+      }
+      return { ok: true, reply: reply.slice(0, 80) };
+    }
+    return { ok: false, detail: '返回中没有 Responses 输出：' + deepTestBrief(text, 140) };
+  }
+  let saw = false, failed = '', reply = '';
+  for (const block of String(text || '').split(/\r?\n\r?\n/)) {
+    let evName = '';
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('event:')) evName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    const d = dataLines.join('\n');
+    if (!d || d === '[DONE]') continue;
+    let j;
+    try { j = JSON.parse(d); } catch { continue; }
+    const type = String(j.type || evName || '');
+    if (type === 'response.output_text.delta' && typeof j.delta === 'string' && reply.length < 80) reply += j.delta;
+    if (type === 'response.completed' || type === 'response.incomplete') saw = true;
+    if (type === 'response.failed' || type === 'error') {
+      failed = deepTestBrief((j.error && (j.error.message || j.error.code)) || (j.response && j.response.error && j.response.error.message) || j.message || JSON.stringify(j));
+    }
+  }
+  if (failed) return { ok: false, detail: failed };
+  if (saw || reply) return { ok: true, reply: reply.slice(0, 80) };
+  return { ok: false, detail: 'Responses 流未返回完成事件' };
+}
+
+async function testSourceDeep(model, src) {
+  const t0 = Date.now();
+  const target = src.model || model.id;
+  const srcHeaders = sourceHeaders(src);
+  const chatUrl = joinUpstreamUrl(src.baseUrl, '/v1/chat/completions', '');
+  const baseHeaders = { 'content-type': 'application/json', accept: 'application/json', ...srcHeaders };
+  if (src.apiKey) baseHeaders.authorization = `Bearer ${src.apiKey}`;
+  const chatPayload = { model: target, messages: [{ role: 'user', content: '只回复 OK' }], stream: false };
+
+  let res = await deepFetchText(chatUrl, { method: 'POST', headers: baseHeaders, body: JSON.stringify(chatPayload) }, DEEP_TEST_TIMEOUT_MS);
+  if (!res.ok) {
+    return { ok: false, status: 0, ms: Date.now() - t0, protocol: 'chat', category: res.timedOut ? 'timeout' : 'network', detail: res.error };
+  }
+  let r = res.response;
+  let text = res.text;
+
+  // 部分模型要求 max_completion_tokens；部分计费限额/余额报错在显式限制 max_tokens 后可用。
+  if (r.status === 400 && /max_tokens/i.test(text) && /max_completion_tokens/i.test(text)) {
+    const p2 = { ...chatPayload, max_completion_tokens: 64 };
+    res = await deepFetchText(chatUrl, { method: 'POST', headers: baseHeaders, body: JSON.stringify(p2) }, DEEP_TEST_TIMEOUT_MS);
+    if (!res.ok) return { ok: false, status: 0, ms: Date.now() - t0, protocol: 'chat', category: res.timedOut ? 'timeout' : 'network', detail: res.error };
+    r = res.response; text = res.text;
+  }
+  if ([400, 402, 429].includes(r.status) && /max_tokens|credit|quota|额度|余额/i.test(text) && !/provider capacity is exhausted/i.test(text)) {
+    const p2 = { ...chatPayload, max_tokens: 64 };
+    res = await deepFetchText(chatUrl, { method: 'POST', headers: baseHeaders, body: JSON.stringify(p2) }, DEEP_TEST_TIMEOUT_MS);
+    if (!res.ok) return { ok: false, status: 0, ms: Date.now() - t0, protocol: 'chat', category: res.timedOut ? 'timeout' : 'network', detail: res.error };
+    r = res.response; text = res.text;
+  }
+
+  if (r.status >= 200 && r.status < 300) {
+    const parsed = parseDeepChatResponse(r.headers.get('content-type'), text);
+    if (parsed.ok) {
+      return {
+        ok: true, status: r.status, ms: Date.now() - t0, protocol: 'chat', category: 'ok',
+        detail: 'chat/completions 正常' + (parsed.reply ? '：' + parsed.reply : ''),
+      };
+    }
+    return { ok: false, status: r.status, ms: Date.now() - t0, protocol: 'chat', category: 'invalid_response', detail: parsed.detail || '返回异常' };
+  }
+
+  const firstCategory = classifyDeepTestError(r.status, text);
+  const firstDetail = deepTestBrief(text) || `HTTP ${r.status}`;
+  const canTryResponses = [400, 404, 405, 501].includes(r.status)
+    || /chat_completions_disabled|endpoint_disabled|not supported|unsupported|only.*responses|responses api/i.test(text);
+  if (!canTryResponses) {
+    return { ok: false, status: r.status, ms: Date.now() - t0, protocol: 'chat', category: firstCategory, detail: `HTTP ${r.status}: ${firstDetail}` };
+  }
+
+  // 该源停用了 chat/completions 或只支持 Responses API：按真实桥接方式用 Codex 身份头 + 流式再试一次。
+  const respUrl = joinUpstreamUrl(src.baseUrl, '/v1/responses', '');
+  const respHeaders = { 'content-type': 'application/json', accept: 'text/event-stream', ...codexClientHeaders(), ...srcHeaders };
+  if (src.apiKey) respHeaders.authorization = `Bearer ${src.apiKey}`;
+  const respBody = { model: target, store: false, input: [{ type: 'message', role: 'user', content: '只回复 OK' }], stream: true };
+  const rr = await deepFetchText(respUrl, { method: 'POST', headers: respHeaders, body: JSON.stringify(respBody) }, DEEP_TEST_TIMEOUT_MS);
+  if (!rr.ok) {
+    return { ok: false, status: 0, ms: Date.now() - t0, protocol: 'responses', category: rr.timedOut ? 'timeout' : 'network', detail: rr.error };
+  }
+  if (rr.response.status >= 200 && rr.response.status < 300) {
+    const parsed = parseDeepResponsesResponse(rr.response.headers.get('content-type'), rr.text);
+    if (parsed.ok) {
+      return {
+        ok: true, status: rr.response.status, ms: Date.now() - t0, protocol: 'responses', category: 'ok',
+        detail: 'responses 桥接正常' + (parsed.reply ? '：' + parsed.reply : ''),
+      };
+    }
+    return { ok: false, status: rr.response.status, ms: Date.now() - t0, protocol: 'responses', category: 'invalid_response', detail: parsed.detail || '返回异常' };
+  }
+  const rtext = rr.text;
+  const rcat = classifyDeepTestError(rr.response.status, rtext);
+  const rdetail = deepTestBrief(rtext) || `HTTP ${rr.response.status}`;
+  const category = (firstCategory === 'model_unavailable' && rcat === 'model_unavailable') ? 'model_unavailable' : rcat;
+  return { ok: false, status: rr.response.status, ms: Date.now() - t0, protocol: 'responses', category, detail: `HTTP ${rr.response.status}: ${rdetail}` };
+}
+
 async function testSource(src) {
   const t0 = Date.now();
   const url = joinUpstreamUrl(src.baseUrl, '/v1/models', '');
@@ -2452,6 +2652,54 @@ async function handleAdminApi(req, res, u) {
       });
       await Promise.all(workers);
       return sendJson(res, 200, { ok: true, total: targets.length, passed, failed, results, state: adminState() });
+    }
+
+    if (action === 'source/test-all-deep') {
+      const targets = [];
+      for (const m of config.models || []) {
+        for (const s of m.sources || []) {
+          if (s.enabled !== false) targets.push({ model: m, source: s });
+        }
+      }
+      const started = Date.now();
+      const results = new Array(targets.length);
+      let cursor = 0;
+      let passed = 0;
+      let failed = 0;
+      const workers = Array.from({ length: Math.min(DEEP_TEST_CONCURRENCY, targets.length) }, async () => {
+        while (cursor < targets.length) {
+          const i = cursor++;
+          const t = targets[i];
+          const r = await testSourceDeep(t.model, t.source);
+          if (r.ok) passed++; else failed++;
+          results[i] = {
+            modelId: t.model.id,
+            sourceId: t.source.id,
+            sourceName: t.source.name || t.source.id,
+            targetModel: t.source.model || t.model.id,
+            ok: !!r.ok,
+            status: r.status || 0,
+            ms: r.ms || 0,
+            protocol: r.protocol || 'chat',
+            category: r.category || (r.ok ? 'ok' : 'unknown'),
+            detail: r.detail || '',
+          };
+        }
+      });
+      await Promise.all(workers);
+      const modelIds = new Set(targets.map((t) => t.model.id));
+      const usableModelIds = new Set(results.filter((x) => x && x.ok).map((x) => x.modelId));
+      return sendJson(res, 200, {
+        ok: true,
+        deep: true,
+        total: targets.length,
+        passed,
+        failed,
+        totalModels: modelIds.size,
+        usableModels: usableModelIds.size,
+        elapsedMs: Date.now() - started,
+        results,
+      });
     }
 
     if (action === 'growth/blacklist/add' || action === 'growth/blacklist/remove') {

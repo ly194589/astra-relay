@@ -345,9 +345,11 @@ input[type=checkbox] { min-height:0; }
         <div class="row">
           <input id="newModel" placeholder="模型名，如 gpt-6.3-astra" />
           <button id="btnAddModel" class="primary">＋ 新增模型</button>
-          <button id="btnTestAllSources" type="button">一键测试全部源</button>
+          <button id="btnDeepTestAllSources" class="primary" type="button">一键深度测试</button>
+          <button id="btnQuickTestAllSources" type="button">快速连通</button>
         </div>
         <p class="muted">这里的模型名就是客户端（OpenAI 兼容接口）里填的 model。新增后在模型卡片里添加多个厂家源：请求按列表顺序尝试，失败（超时 / 非 2xx / 上游报错）自动切换下一个源，失败的源进入冷却。</p>
+        <p class="muted" style="margin-top:6px;">「一键深度测试」会对每个已启用源真实发起一次最小模型调用（chat/completions，失败再尝试 Responses 桥接），用于判断模型实际是否可用；「快速连通」只检查各源 <code>/models</code> 接口是否能访问。</p>
         <div id="testAllSourcesResult" class="muted" style="margin-top:10px;"></div>
       </div>
       <div id="models"></div>
@@ -1839,36 +1841,118 @@ function renderTestAllSourcesResult(r) {
   const el = $('#testAllSourcesResult');
   if (!el || !r) return;
   const failures = (r.results || []).filter((x) => !x.ok);
-  let h = '<span class="badge ' + (failures.length ? 'st-warn' : 'st-ok') + '">共测试 ' + Number(r.total) + ' 个源 · 正常 ' + Number(r.passed) + ' · 异常 ' + Number(r.failed) + '</span>';
+  let h = '<span class="badge ' + (failures.length ? 'st-warn' : 'st-ok') + '">快速连通：共 ' + Number(r.total) + ' 个源 · 正常 ' + Number(r.passed) + ' · 异常 ' + Number(r.failed) + '</span>';
   if (failures.length) {
     h += '<div style="margin-top:8px;line-height:1.8;">' + failures.map((x) => '<div><code class="mono-sm">' + esc(x.modelId) + '</code> / ' + esc(x.sourceName) + '：<span style="color:var(--bad)">' + esc(x.detail || ('HTTP ' + x.status)) + '</span>（' + Number(x.ms) + 'ms）</div>').join('') + '</div>';
   } else if (Number(r.total) > 0) {
-    h += ' <span style="color:var(--ok)">全部源测试通过</span>';
+    h += ' <span style="color:var(--ok)">全部源接口可访问（仅代表 /models 可访问）</span>';
   }
   el.innerHTML = h;
 }
 
-$('#btnTestAllSources').addEventListener('click', async () => {
-  const btn = $('#btnTestAllSources');
+var DEEP_TEST_CAT_LABELS = {
+  timeout: '超时',
+  network: '连接失败',
+  client_restricted: '客户端限制',
+  region_restricted: '地区限制',
+  auth: '鉴权失败',
+  quota: '余额/额度不足',
+  rate_limit: '限流/繁忙',
+  model_unavailable: '模型不可用',
+  endpoint_unsupported: '接口不支持',
+  upstream_error: '上游异常',
+  bad_request: '请求被拒',
+  invalid_response: '返回异常',
+  unknown: '异常',
+};
+
+function renderDeepTestResult(r) {
+  const el = $('#testAllSourcesResult');
+  if (!el || !r) return;
+  const results = r.results || [];
+  const failures = results.filter((x) => !x.ok);
+  const modelStats = new Map();
+  for (const x of results) {
+    if (!modelStats.has(x.modelId)) modelStats.set(x.modelId, { total: 0, ok: 0 });
+    const st = modelStats.get(x.modelId);
+    st.total++;
+    if (x.ok) st.ok++;
+  }
+  let h = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
+    + '<span class="badge ' + (failures.length ? 'st-warn' : 'st-ok') + '">深度测试：共 ' + Number(r.total) + ' 个源 · 可用 ' + Number(r.passed) + ' · 异常 ' + Number(r.failed) + '</span>'
+    + '<span class="badge ' + (Number(r.usableModels) >= Number(r.totalModels) ? 'st-ok' : 'st-bad') + '">模型可用 ' + Number(r.usableModels) + ' / ' + Number(r.totalModels) + '</span>'
+    + '<span class="muted" style="margin:0;">耗时 ' + ((Number(r.elapsedMs) || 0) / 1000).toFixed(1) + ' 秒</span>'
+    + '</div>';
+  h += '<div style="margin-top:8px;line-height:1.9;display:flex;flex-wrap:wrap;gap:6px;">'
+    + Array.from(modelStats.entries()).map(([id, st]) => '<span class="badge ' + (st.ok ? 'st-ok' : 'st-bad') + '"><code class="mono-sm">' + esc(id) + '</code> ' + st.ok + '/' + st.total + '</span>').join('')
+    + '</div>';
+  if (failures.length) {
+    const byModel = new Map();
+    for (const x of failures) {
+      if (!byModel.has(x.modelId)) byModel.set(x.modelId, []);
+      byModel.get(x.modelId).push(x);
+    }
+    h += '<div style="margin-top:10px;line-height:1.8;">';
+    for (const [mid, items] of byModel) {
+      h += '<div><code class="mono-sm">' + esc(mid) + '</code>：' + items.map((x) => {
+        const cat = DEEP_TEST_CAT_LABELS[x.category] || x.category || '异常';
+        const status = Number(x.status) > 0 ? 'HTTP ' + Number(x.status) + '，' : '';
+        const ms = (Number(x.ms) / 1000).toFixed(1) + 's';
+        return esc(x.sourceName) + '（' + esc(cat) + '，' + status + ms + (x.detail ? '：' + esc(x.detail) : '') + '）';
+      }).join('；') + '</div>';
+    }
+    h += '</div>';
+  } else if (results.length) {
+    h += '<div style="margin-top:6px;color:var(--ok)">全部源真实调用通过</div>';
+  }
+  h += '<div class="muted" style="margin-top:8px;">深度测试会向每个已启用源真实发起一次最小模型调用（单次超时 20 秒），不改变现有源状态、冷却或统计；限流、繁忙等异常可能是临时的，可稍后重测。</div>';
+  el.innerHTML = h;
+}
+
+$('#btnDeepTestAllSources').addEventListener('click', async () => {
+  const btn = $('#btnDeepTestAllSources');
   if (btn.disabled) return;
+  const totalSources = ((state && state.models) || []).reduce((n, m) => n + (m.sources || []).filter((s) => s.enabled !== false).length, 0);
+  if (!confirm('深度测试会向 ' + totalSources + ' 个已启用源各发起一次真实模型调用，可能产生少量调用费用，耗时约 30–90 秒，确定继续？')) return;
   const oldText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '正在测试全部源…';
+  btn.textContent = '正在深度测试…';
   const el = $('#testAllSourcesResult');
-  if (el) el.textContent = '正在依次测试所有已启用源，请稍候…';
+  if (el) el.textContent = '正在真实调用所有已启用源（并发测试中），请稍候…';
   try {
-    const r = await api('source/test-all', {});
-    if (r.state) state = r.state;
-    render();
-    renderTestAllSourcesResult(r);
+    const r = await api('source/test-all-deep', {});
+    renderDeepTestResult(r);
   } catch (e) {
-    if (el) el.textContent = '测试失败：' + (e.message || '请稍后重试');
+    if (el) el.textContent = '深度测试失败：' + (e.message || '请稍后重试');
     if (e.unauthorized) showLogin('登录已失效，请重新输入密码');
   } finally {
     btn.disabled = false;
     btn.textContent = oldText;
   }
 });
+
+$('#btnQuickTestAllSources').addEventListener('click', async () => {
+  const btn = $('#btnQuickTestAllSources');
+  if (btn.disabled) return;
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '测试中…';
+  const el = $('#testAllSourcesResult');
+  if (el) el.textContent = '正在快速检查所有已启用源的 /models 接口…';
+  try {
+    const r = await api('source/test-all', {});
+    if (r.state) state = r.state;
+    render();
+    renderTestAllSourcesResult(r);
+  } catch (e) {
+    if (el) el.textContent = '快速测试失败：' + (e.message || '请稍后重试');
+    if (e.unauthorized) showLogin('登录已失效，请重新输入密码');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+});
+
 $('#newModel').addEventListener('keydown', (e) => { if (e.key === 'Enter') addModel(); });
 
 async function addModel() {
