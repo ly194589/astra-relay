@@ -5381,6 +5381,10 @@ let ADMIN_HTML = null;
 try { ADMIN_HTML = fs.readFileSync(path.join(HERE, 'admin.html'), 'utf8'); } catch { ADMIN_HTML = '<h1>admin.html missing</h1>'; }
 let INDEX_HTML = null;
 try { INDEX_HTML = fs.readFileSync(path.join(HERE, 'index.html'), 'utf8'); } catch { INDEX_HTML = '<h1>index.html missing</h1>'; }
+const SITE_VERIFICATION_FILES = {
+  '/google11da02a1e4a05376.html': fs.readFileSync(path.join(HERE, 'google11da02a1e4a05376.html'), 'utf8'),
+  '/baidu_verify_codeva-0yRKW9CjQV.html': fs.readFileSync(path.join(HERE, 'baidu_verify_codeva-0yRKW9CjQV.html'), 'utf8'),
+};
 
 // SEO：robots / sitemap / IndexNow 密钥与各入口页的标题、描述（同一份 SPA，按路径注入不同 head）
 const SEO_ORIGIN = 'https://astra.aiclaw007.cn';
@@ -5525,6 +5529,12 @@ const server = http.createServer(async (req, res) => {
       status = 200;
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' });
       return res.end(INDEXNOW_KEY);
+    }
+
+    if (req.method === 'GET' && Object.prototype.hasOwnProperty.call(SITE_VERIFICATION_FILES, u.pathname)) {
+      status = 200;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+      return res.end(SITE_VERIFICATION_FILES[u.pathname]);
     }
 
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/chat' || u.pathname === '/models' || u.pathname === '/docs' || u.pathname === '/account')) {
